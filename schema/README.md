@@ -40,9 +40,9 @@ Errors are JSON-RPC errors with a stable kind and a hint:
 ```
 
 `hello` with `{"framed": true}` switches the connection to **framed mode**
-after its reply. Use framed mode for `terminal.attach` and the four upload
-methods `terminal.put_begin`, `terminal.put_chunk`, `terminal.put_finish` and
-`terminal.put_abort`. Other methods work in both modes.
+after its reply. Use framed mode for `terminal.attach`, `machine.exec_stream` and
+the four upload methods `terminal.put_begin`, `terminal.put_chunk`,
+`terminal.put_finish` and `terminal.put_abort`. Other methods work in both modes.
 
 ## Framed mode
 
@@ -116,6 +116,37 @@ A viewer detaches by sending CLOSE; the core answers with an empty CLOSE.
 When the program ends, the core sends CLOSE with
 `{"reason":"exited","exit_code":0,"signal":null}` (`reason` as in the
 terminal record: exited, killed, server_stop, ...).
+
+### Exec streams
+
+`machine.exec_stream` (feature `exec_stream`; framed mode) starts a program that
+keeps running, here or on a machine (`on`), and returns a `channel`. Unlike
+`machine.exec` nothing waits for it to end, and there is no timeout. Params:
+`argv` (run as given, no shell), optional `cwd`, `env`, `on`.
+
+- core → caller, DATA: its stdout as it is written, in chunks of at most 16 KiB.
+  The core stops reading the program's stdout while more than 256 KiB wait for the
+  caller, so a slow caller slows the program; nothing is dropped. The caller sends
+  CREDIT for the bytes it consumed (256 KiB to start, as for attach).
+- caller → core, DATA: bytes for its stdin; an empty DATA closes it. The caller
+  may have at most 256 KiB sent and not yet credited; the core answers each write
+  with a CREDIT frame on the channel. Sending more ends the stream.
+- caller → core, CLOSE: ends the program and everything it started; the core
+  answers with an empty CLOSE. The same when the connection ends or the core stops.
+- core → caller, CLOSE, once all stdout was delivered: `{"code": 0, "signal": null,
+  "stderr": "..."}` (the last 16 KiB of stderr, which is not streamed). `signal` is a
+  name such as `SIGKILL`. `"lost": true` (nothing else known) when the line to the
+  machine it ran on dropped, `"stopped": true` when the core stopped.
+
+At most 16 streams run at once per core (`unavailable` beyond). With `on`, the
+relaying core passes frames both ways, CREDIT included. When the machine's core
+does not advertise `exec_stream` (an older or upstream core), the relaying core
+runs the program through the machine's own way in instead (ssh, or its `--via`
+command, as a POSIX `sh` line that does `cd`, `env` and `exec`) and streams that
+the same way: the machine needs `sh`, `code` is the transport's exit status (the
+program's, as ssh and wsl.exe pass it), and `stderr` is what the transport and the
+program wrote to it. A Windows machine without exec streams there fails with
+`needs_update`. A plain connection gets `needs_framed`.
 
 ## Events
 

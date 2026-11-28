@@ -30,7 +30,7 @@ use run::forward_once;
 #[cfg(test)]
 use viewers::automatic_input;
 use viewers::{RESIZE_LOST, negotiate_resize, reattach};
-pub use viewers::{Relayed, attach, conn_gone, relay_in};
+pub use viewers::{Relayed, attach, conn_gone, exec_stream, relay_in};
 
 #[cfg(test)]
 mod tests;
@@ -265,7 +265,8 @@ pub fn forget(core: &Core, st: &mut State, id: &str) {
     let waiting: Vec<(usize, u32)> = st.relayed.iter().filter(|(_, r)| r.machine == id).map(|(k, _)| *k).collect();
     for key in waiting {
         if let Some(r) = st.relayed.remove(&key) {
-            r.conn.with(|out| out.finish(key.1, b""));
+            let reason = if r.exec_stream { viewers::STREAM_LOST.as_bytes() } else { &b""[..] };
+            r.conn.with(|out| out.finish(key.1, reason));
         }
     }
 }
@@ -433,6 +434,12 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     });
                 }
             }
+            // An exec stream's program consumed what the caller sent it.
+            (there, wire::CREDIT) if payload.len() == 4 => {
+                if let Some((conn, here)) = lock(&line.streams).get(&there) {
+                    conn.with(|out| out.control(wire::encode(*here, wire::CREDIT, &payload)));
+                }
+            }
             (there, wire::RESIZE) if payload.len() == 4 => {
                 if let Some((conn, here)) = lock(&line.streams).get(&there) {
                     conn.with(|out| out.ordered_resize(*here, &payload));
@@ -462,10 +469,18 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
     // Viewers here hear that the line is gone and stay open; the programs keep
     // running there, and the viewers get them back with the line.
     let notice = lost_notice(&m.name);
-    for (_, (conn, here)) in lock(&line.streams).drain() {
-        conn.with(|out| {
-            out.data(here, notice.as_bytes());
-        });
+    // An exec stream does not come back: it ends, saying so.
+    let lost: Vec<_> = lock(&line.streams).drain().collect();
+    for (_, (conn, here)) in lost {
+        let ended = core.lock().relayed.get(&(conn_key(&conn), here)).is_some_and(|r| r.exec_stream);
+        if ended {
+            core.lock().relayed.remove(&(conn_key(&conn), here));
+            conn.with(|out| out.finish(here, viewers::STREAM_LOST.as_bytes()));
+        } else {
+            conn.with(|out| {
+                out.data(here, notice.as_bytes());
+            });
+        }
     }
     // Killed, not waited for: a Mac core once never heard the old ssh had
     // died and stayed "connecting" for good. It is reaped in the background.
@@ -847,7 +862,14 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     let mut params = params.clone();
     let to = if matches!(
         method,
-        "terminal.run" | "machine.exec" | "file.read" | "file.write" | "file.edit" | "doc.get" | "doc.set"
+        "terminal.run"
+            | "machine.exec"
+            | "machine.exec_stream"
+            | "file.read"
+            | "file.write"
+            | "file.edit"
+            | "doc.get"
+            | "doc.set"
     ) {
         let Some(on) = params["on"].as_str().map(String::from) else { return Ok(None) };
         params.as_object_mut().map(|p| p.remove("on"));

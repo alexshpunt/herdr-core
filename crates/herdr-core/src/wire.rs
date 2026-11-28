@@ -118,6 +118,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for Watched<'_, R> {
 pub struct Conn {
     outbox: std::sync::Mutex<Outbox>,
     pub wake: tokio::sync::Notify,
+    /// The writer put out what was ready: queues may have shrunk (readers that wait for room).
+    pub drained: tokio::sync::Notify,
     /// It fell too far behind (`MAX_CONTROL`): the connection must end.
     pub overflowed: tokio::sync::Notify,
     next_channel: std::sync::atomic::AtomicU32,

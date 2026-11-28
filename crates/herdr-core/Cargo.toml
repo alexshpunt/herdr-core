@@ -9,6 +9,11 @@ publish.workspace = true
 name = "herdr-core"
 path = "src/main.rs"
 
+# Its programs are this very binary (see the file's header): no libtest output in their pipes.
+[[test]]
+name = "exec_stream"
+harness = false
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 ghostty-vt = { path = "../ghostty-vt" }
