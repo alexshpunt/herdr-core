@@ -16,7 +16,12 @@ pub struct Relayed {
     pub params: Value,
     pub active_at: Instant,
     pub size_pending: bool,
+    /// An exec stream, not a viewer: a dropped line ends it, it is never attached again.
+    pub exec_stream: bool,
 }
+
+/// The CLOSE reason of a stream whose line to its machine was lost.
+pub(super) const STREAM_LOST: &str = r#"{"code":null,"signal":null,"stderr":"","lost":true}"#;
 
 /// Why an opted-in stream was refused: a hop on the way lost resize support.
 pub(super) const RESIZE_LOST: &str = "resize notifications lost";
@@ -27,7 +32,7 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         .lock()
         .relayed
         .iter()
-        .filter(|(_, r)| r.machine == m.id && !Arc::ptr_eq(&r.line, &line))
+        .filter(|(_, r)| r.machine == m.id && !r.exec_stream && !Arc::ptr_eq(&r.line, &line))
         .map(|(k, r)| (*k, r.active_at))
         .collect();
     // Resumed viewers tie there; the last attached wins unless another viewer stayed active.
@@ -165,10 +170,57 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 params,
                 active_at: Instant::now(),
                 size_pending: false,
+                exec_stream: false,
             };
             core.lock().relayed.insert((conn_key(conn), here), viewer);
             r["channel"] = here.into();
             Ok(localize(core, &m.name, &[], r))
+        }
+        Err(e) => {
+            conn.with(|out| out.close(here, b""));
+            Err(e)
+        }
+    }
+}
+
+/// Starts an exec stream on a machine: its channel there is relayed to a new one on this
+/// connection, both ways (data, credit, close).
+pub async fn exec_stream(core: &Arc<Core>, conn: &Arc<Conn>, m: &Machine, params: Value) -> Result<Value, RpcError> {
+    let line = line(core, m).await?;
+    if !line.features.iter().any(|f| f == "exec_stream") || std::env::var_os("HC_EXEC_STREAM_VIA_TRANSPORT").is_some() {
+        // Its core is older: run the program through the way in there instead.
+        let p = serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
+        let r = crate::exec_stream::through_transport(core, conn, m, p).await?;
+        return Ok(json!({"channel": r.channel}));
+    }
+    let here = conn.new_channel();
+    conn.with(|out| out.open_paused(here));
+    let deadline = deadline_for(core, "machine.exec_stream", &params);
+    match line
+        .call_into(&m.name, "machine.exec_stream", params.clone(), Some(((conn.clone(), here), false)), deadline)
+        .await
+    {
+        Ok(r) => {
+            let there = r["channel"].as_u64().unwrap_or_default() as u32;
+            let viewer = Relayed {
+                automatic_input: false,
+                line: line.clone(),
+                there,
+                conn: conn.clone(),
+                machine: m.id.clone(),
+                terminal: String::new(),
+                params,
+                active_at: Instant::now(),
+                size_pending: false,
+                exec_stream: true,
+            };
+            let mut st = core.lock();
+            st.relayed.insert((conn_key(conn), here), viewer);
+            // It may have ended while the reply was on its way.
+            if !lock(&line.streams).contains_key(&there) {
+                st.relayed.remove(&(conn_key(conn), here));
+            }
+            Ok(json!({"channel": here}))
         }
         Err(e) => {
             conn.with(|out| out.close(here, b""));

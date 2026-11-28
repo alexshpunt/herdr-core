@@ -225,7 +225,10 @@ hc file write --on vps /srv/app/src/y.rs < content.txt
 
 `exec` ends the command and everything it started after 60 s by default
 (`--timeout S`, at most 600); use `run` for anything longer.
-`exec -i` feeds piped input to the command. File writes replace the whole
+`exec -i` feeds piped input to the command. A program that must keep running
+with its output and input flowing (an app talking to a helper) uses the API's
+`machine.exec_stream` on a framed connection instead; `schema/README.md`
+describes it. File writes replace the whole
 file and create parent folders. Edits require the old text exactly once;
 `edit_failed` means add enough context to make it unique. Repeat `--old` and
 `--new` pairs for multiple changes; all succeed or none do. No remote shell

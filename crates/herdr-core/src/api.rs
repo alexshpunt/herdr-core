@@ -24,6 +24,7 @@ pub const FEATURES: &[&str] = &[
     "automatic_input",
     "restart_environment",
     "put_chunks",
+    "exec_stream",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -141,6 +142,9 @@ methods! { Ctx<'_>;
     "machine.exec" => machine_exec, ExecParams => ExecResult,
         "Run one program here or on a machine (`on`) without a terminal; return its exit code and exactly what it wrote (base64). `argv` runs as given, `line` in that machine's shell. Everything it started ends with it: at its exit, at `timeout` (default 60 s), or when the caller goes away. A nonzero exit or a timeout is a result, not an error.",
         errors ["invalid_params", "spawn_failed", "machine_unknown", "unavailable", "needs_update"];
+    "machine.exec_stream" => machine_exec_stream, ExecStreamParams => ExecStreamResult,
+        "Start a program here or on a machine (`on`) that keeps running, as a stream on this framed connection: its stdout arrives as DATA frames as it is written, bytes you send as DATA frames reach its stdin (an empty one closes it), and CREDIT frames pace both ways (256 KiB to start, as for an attach). It ends with CLOSE carrying `{code, signal, stderr}` (the last 16 KiB of stderr) once all stdout was delivered; a CLOSE from you, or your connection ending, ends it and everything it started. At most 16 run at once. There is no timeout.",
+        errors ["invalid_params", "spawn_failed", "machine_unknown", "unavailable", "needs_update", "needs_framed"];
     "file.read" => file_read, FileReadParams => FileReadResult,
         "Read a text file here or on a machine (`on`): lines from `offset`, at most `limit` and 8 MB, and how many it has.",
         errors ["invalid_params", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
@@ -551,6 +555,17 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
 
 async fn machine_exec(core: Ctx<'_>, p: ExecParams) -> Result<ExecResult, RpcError> {
     crate::exec::run(core, p, from_afar(core)).await
+}
+
+async fn machine_exec_stream(core: Ctx<'_>, p: ExecStreamParams) -> Result<ExecStreamResult, RpcError> {
+    let Some(conn) = core.conn else {
+        return Err(RpcError::new(
+            "needs_framed",
+            "an exec stream needs a framed connection",
+            "send hello with framed: true first",
+        ));
+    };
+    crate::exec_stream::start(core, conn, p, from_afar(core)).await
 }
 
 fn from_afar(core: Ctx<'_>) -> bool {

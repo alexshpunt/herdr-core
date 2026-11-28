@@ -735,6 +735,30 @@ pub struct ExecResult {
     pub ms: u64,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct ExecStreamParams {
+    /// Program and arguments, run as given (no shell).
+    pub argv: Vec<String>,
+    /// Run it on another machine (see `hc machine ls`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// Working directory (through the API, the core's; with `on`, that machine's home).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Set on top of the core's environment.
+    #[serde(default, with = "label_map")]
+    #[schemars(with = "BTreeMap<String, String>")]
+    pub env: Vec<Label>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ExecStreamResult {
+    /// The stream's channel on this connection: its stdout comes as DATA frames, its stdin goes as
+    /// DATA frames (empty: close it), credit both ways as for an attach stream. It ends with CLOSE
+    /// and a reason `{code, signal, stderr}`, or ends at once when the caller sends CLOSE.
+    pub channel: u32,
+}
+
 /// A file here or on a machine.
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct FileAt {

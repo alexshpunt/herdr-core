@@ -869,6 +869,7 @@ pub const API_ONLY: &[&str] = &[
     "hello",
     "doc.get",
     "doc.set",
+    "machine.exec_stream",
     "terminal.put_begin",
     "terminal.put_chunk",
     "terminal.put_finish",

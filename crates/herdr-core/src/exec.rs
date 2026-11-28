@@ -20,21 +20,26 @@ pub const MAX_STDIN: usize = 8 << 20;
 pub const DEFAULT_TIMEOUT: f64 = 60.0;
 const MAX_TIMEOUT: f64 = 600.0;
 const MAX_RUNNING: usize = 16;
+/// Streams (`machine.exec_stream`) have their own limit and never use up the execs' places.
+const MAX_STREAMS: usize = 16;
 /// How long output may still come after everything was ended (a process that
 /// escaped the sweep may hold a pipe).
-const DRAIN: Duration = Duration::from_secs(2);
+pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
+static STREAMING: AtomicUsize = AtomicUsize::new(0);
 
 /// One of the `MAX_RUNNING` places, given back on drop: held until
 /// everything the exec started was ended, so a stopping core waits for that.
-struct Slot;
+pub(crate) struct Slot {
+    stream: bool,
+}
 
 impl Slot {
     /// Cleanup counts as running too, past the limit.
     fn cleanup() -> Slot {
         RUNNING.fetch_add(1, Ordering::SeqCst);
-        Slot
+        Slot { stream: false }
     }
 
     fn take() -> Result<Slot, RpcError> {
@@ -46,13 +51,27 @@ impl Slot {
                 "try again when one is done",
             ));
         }
-        Ok(Slot)
+        Ok(Slot { stream: false })
+    }
+
+    /// A place for a stream: they never use up the execs' places.
+    pub(crate) fn take_stream() -> Result<Slot, RpcError> {
+        if STREAMING.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS {
+            STREAMING.fetch_sub(1, Ordering::SeqCst);
+            return Err(RpcError::new(
+                "unavailable",
+                format!("{MAX_STREAMS} exec streams are running already"),
+                "try again when one is done",
+            ));
+        }
+        Ok(Slot { stream: true })
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        let count = if self.stream { &STREAMING } else { &RUNNING };
+        count.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -143,52 +162,9 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     };
     crate::api::not_stopping(&core.lock())?;
     let slot = Slot::take()?;
-    let cwd = folder(p.cwd.as_deref(), from_afar);
-    let token = crate::sweep::token();
-    let dir = tokens_dir(&core.paths.state);
-    let file = dir.join(&token);
-    std::fs::create_dir_all(&dir)
-        .and_then(|()| std::fs::write(&file, b""))
-        .map_err(|e| RpcError::internal(format!("cannot note the exec: {e}")))?;
-    let mut cmd = tokio::process::Command::new(&argv[0]);
-    #[cfg(windows)]
-    if crate::platform::is_shell_line(&argv) {
-        cmd.args(&argv[1..4]).raw_arg(format!("\"{}\"", argv[4]));
-    } else {
-        cmd.args(&argv[1..]);
-    }
-    #[cfg(unix)]
-    cmd.args(&argv[1..]);
-    cmd.current_dir(&cwd)
-        .env_clear()
-        .envs(env(crate::platform::program_env().await, crate::api::labels(&p.env), &token, &cwd))
-        .stdin(if input.is_some() { std::process::Stdio::piped() } else { std::process::Stdio::null() })
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    crate::platform::exec_group(&mut cmd);
     let started = Instant::now();
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            let _ = std::fs::remove_file(&file);
-            let what = if std::path::Path::new(&cwd).is_dir() { argv[0].clone() } else { format!("folder {cwd}") };
-            return Err(RpcError::new("spawn_failed", format!("cannot start {what}: {e}"), ""));
-        }
-    };
-    // Never run uncontained.
-    let group = match crate::platform::ExecGroup::new(&child) {
-        Ok(group) => group,
-        Err(e) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
-            let _ = std::fs::remove_file(&file);
-            return Err(RpcError::new("spawn_failed", format!("cannot contain {}: {e}", argv[0]), ""));
-        }
-    };
-    let (out, err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let stdin = child.stdin.take();
-    let mut tree = Tree { child: Some(child), group, token, file, slot: Some(slot) };
+    let Spawned { mut tree, out, err, stdin } =
+        spawn(core, &argv, p.cwd.as_deref(), &p.env, from_afar, input.is_some(), slot).await?;
     let (ended, ended_rx) = watch::channel(false);
     let main = async {
         let stop = stopping(core);
@@ -223,8 +199,76 @@ pub async fn run(core: &Arc<Core>, p: ExecParams, from_afar: bool) -> Result<Exe
     })
 }
 
+/// A started program, contained, with its pipes.
+pub(crate) struct Spawned {
+    pub tree: Tree,
+    pub out: tokio::process::ChildStdout,
+    pub err: tokio::process::ChildStderr,
+    /// None unless asked for (then stdin is closed).
+    pub stdin: Option<tokio::process::ChildStdin>,
+}
+
+/// Starts `argv` in its own group and scope token, holding `slot` until everything it
+/// started is ended. An error ends what started and gives the slot back.
+pub(crate) async fn spawn(
+    core: &Arc<Core>,
+    argv: &[String],
+    cwd: Option<&str>,
+    extra: &[crate::api::Label],
+    from_afar: bool,
+    stdin: bool,
+    slot: Slot,
+) -> Result<Spawned, RpcError> {
+    let cwd = folder(cwd, from_afar);
+    let token = crate::sweep::token();
+    let dir = tokens_dir(&core.paths.state);
+    let file = dir.join(&token);
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&file, b""))
+        .map_err(|e| RpcError::internal(format!("cannot note the exec: {e}")))?;
+    let mut cmd = tokio::process::Command::new(&argv[0]);
+    #[cfg(windows)]
+    if crate::platform::is_shell_line(argv) {
+        cmd.args(&argv[1..4]).raw_arg(format!("\"{}\"", argv[4]));
+    } else {
+        cmd.args(&argv[1..]);
+    }
+    #[cfg(unix)]
+    cmd.args(&argv[1..]);
+    cmd.current_dir(&cwd)
+        .env_clear()
+        .envs(env(crate::platform::program_env().await, crate::api::labels(extra), &token, &cwd))
+        .stdin(if stdin { std::process::Stdio::piped() } else { std::process::Stdio::null() })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    crate::platform::exec_group(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            let _ = std::fs::remove_file(&file);
+            let what = if std::path::Path::new(&cwd).is_dir() { argv[0].clone() } else { format!("folder {cwd}") };
+            return Err(RpcError::new("spawn_failed", format!("cannot start {what}: {e}"), ""));
+        }
+    };
+    // Never run uncontained.
+    let group = match crate::platform::ExecGroup::new(&child) {
+        Ok(group) => group,
+        Err(e) => {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            let _ = std::fs::remove_file(&file);
+            return Err(RpcError::new("spawn_failed", format!("cannot contain {}: {e}", argv[0]), ""));
+        }
+    };
+    let (out, err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let stdin = child.stdin.take();
+    let tree = Tree { child: Some(child), group, token, file, slot: Some(slot) };
+    Ok(Spawned { tree, out, err, stdin })
+}
+
 /// Waits until the core is stopping.
-async fn stopping(core: &Core) {
+pub(crate) async fn stopping(core: &Core) {
     loop {
         let changed = core.changed.notified();
         tokio::pin!(changed);
@@ -239,7 +283,7 @@ async fn stopping(core: &Core) {
 /// A stopping core waits (a while) for its execs to end their trees.
 pub async fn wait_all() {
     let deadline = Instant::now() + Duration::from_secs(6);
-    while RUNNING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+    while RUNNING.load(Ordering::SeqCst) + STREAMING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
@@ -285,7 +329,7 @@ async fn feed(stdin: Option<tokio::process::ChildStdin>, input: Vec<u8>, mut end
 
 /// Everything one exec started: its group or job, its token, and its slot
 /// (none once its ending has started).
-struct Tree {
+pub(crate) struct Tree {
     child: Option<tokio::process::Child>,
     group: crate::platform::ExecGroup,
     token: String,
@@ -294,7 +338,7 @@ struct Tree {
 }
 
 impl Tree {
-    fn child(&mut self) -> &mut tokio::process::Child {
+    pub(crate) fn child(&mut self) -> &mut tokio::process::Child {
         self.child.as_mut().expect("its child until dropped")
     }
 
@@ -313,7 +357,7 @@ impl Tree {
         })
     }
 
-    async fn end(&mut self) {
+    pub(crate) async fn end(&mut self) {
         if let Some(ender) = self.ender(None) {
             let _ = tokio::task::spawn_blocking(ender).await;
         }
