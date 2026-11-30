@@ -215,6 +215,7 @@ pub async fn exec_stream(core: &Arc<Core>, conn: &Arc<Conn>, m: &Machine, params
                 size_pending: false,
                 exec_stream: true,
             };
+            conn.outbox().set_relayed(here, true);
             let mut st = core.lock();
             st.relayed.insert((conn_key(conn), here), viewer);
             // It may have ended while the reply was on its way.
