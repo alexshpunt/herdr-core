@@ -1,6 +1,74 @@
 #![cfg(unix)]
 mod common;
 use common::*;
+#[tokio::test]
+async fn changing_machine_timeout_concurrently_with_terminal_options_keeps_the_new_default() {
+    use herdr_core::{api, paths::Paths, runtime::Core, terminals::NewTerminal};
+    use serde_json::json;
+    use std::{ffi::CString, io::Write, os::unix::ffi::OsStrExt, sync::mpsc, time::Duration};
+
+    let s = Session::new();
+    let paths = Paths {
+        state: s.root.join("unit-state"),
+        config: s.root.join("sleep-config.toml"),
+        socket: s.root.join("unit-run/core.sock"),
+        holder_socket: s.root.join("unit-run/holder.sock"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let id = core.lock().reg.create(NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 1).unwrap();
+    let config = core.paths.config.clone();
+    let fifo = CString::new(config.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let worker = tokio::task::spawn_blocking({
+        let core = core.clone();
+        move || {
+            let (opened_tx, opened_rx) = mpsc::channel();
+            let (feed_tx, feed_rx) = mpsc::channel();
+            let writer_path = config.clone();
+            let writer = std::thread::spawn(move || {
+                let mut pipe = std::fs::OpenOptions::new().write(true).open(writer_path).unwrap();
+                opened_tx.send(()).unwrap();
+                feed_rx.recv().unwrap();
+                pipe.write_all(b"sleep_after = 900\n").unwrap();
+            });
+            let options_core = core.clone();
+            let options = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                runtime.block_on(async {
+                    let call = api::Call { core: &options_core, conn: None, plain: None };
+                    api::dispatch(&call, "terminal.sleep_options", json!({"terminal": format!("t{id}"), "hold": true}))
+                        .await
+                        .unwrap()
+                })
+            });
+            opened_rx.recv_timeout(Duration::from_secs(10)).expect("options read the original config");
+            let options_holds_lock = core.state.try_lock().is_err();
+            std::fs::remove_file(&config).unwrap();
+            std::fs::write(&config, "sleep_after = 900\n").unwrap();
+            let setter_core = core.clone();
+            let setter = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                runtime.block_on(async {
+                    let call = api::Call { core: &setter_core, conn: None, plain: None };
+                    api::dispatch(&call, "server.sleep_settings", json!({"sleep_after": 42})).await.unwrap()
+                })
+            });
+            if !options_holds_lock {
+                setter.join().unwrap();
+                feed_tx.send(()).unwrap();
+                options.join().unwrap();
+            } else {
+                feed_tx.send(()).unwrap();
+                options.join().unwrap();
+                setter.join().unwrap();
+            }
+            writer.join().unwrap();
+            assert_eq!(core.lock().reg.terminals[&id].effective_sleep_after, 42);
+        }
+    });
+    worker.await.unwrap();
+}
 
 #[test]
 fn sleep_freezes_the_screen_across_restart_and_wake_resumes_in_place() {
