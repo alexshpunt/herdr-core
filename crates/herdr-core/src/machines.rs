@@ -267,6 +267,22 @@ fn pipe(
     Ok(cmd)
 }
 
+/// The local command that runs `line` on the machine, as a program and its arguments (a stream
+/// that needs no core there). A Windows machine (cmd or PowerShell, no `sh`) is refused.
+pub fn transport_argv(paths: &crate::paths::Paths, to: Reach, line: &str) -> Result<Vec<String>, RpcError> {
+    if is_windows(to.target) {
+        return Err(RpcError::new(
+            "needs_update",
+            format!("{} is a Windows machine whose core has no exec streams", to.target),
+            "update hc there",
+        ));
+    }
+    let options = ["BatchMode=yes", "ConnectTimeout=10", "ServerAliveInterval=15", "ServerAliveCountMax=4"];
+    let cmd = to.command(paths, &options, line)?;
+    let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();
+    Ok(std::iter::once(text(cmd.get_program())).chain(cmd.get_args().map(text)).collect())
+}
+
 /// What the pipe's line says when there is no hc there.
 const NOT_HERE: &str = "herdr-core is not installed here";
 

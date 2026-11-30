@@ -192,6 +192,20 @@
         ],
         "type": "object"
       },
+      "ExecStreamResult": {
+        "properties": {
+          "channel": {
+            "description": "The stream's channel on this connection: its stdout comes as DATA frames, its stdin goes as\nDATA frames (empty: close it), credit both ways as for an attach stream. It ends with CLOSE\nand a reason `{code, signal, stderr}`, or ends at once when the caller sends CLOSE.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "channel"
+        ],
+        "type": "object"
+      },
       "FileReadResult": {
         "properties": {
           "first": {
@@ -4024,6 +4038,112 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ExecResult"
+        }
+      }
+    },
+    {
+      "description": "Start a program here or on a machine (`on`) that keeps running, as a stream on this framed connection: its stdout arrives as DATA frames as it is written, bytes you send as DATA frames reach its stdin (an empty one closes it), and CREDIT frames pace both ways (256 KiB to start, as for an attach). It ends with CLOSE carrying `{code, signal, stderr}` (the last 16 KiB of stderr) once all stdout was delivered; a CLOSE from you, or your connection ending, ends it and everything it started. At most 16 run at once. There is no timeout.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_framed"
+          },
+          "message": "needs_framed"
+        }
+      ],
+      "name": "machine.exec_stream",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Program and arguments, run as given (no shell).",
+          "name": "argv",
+          "required": true,
+          "schema": {
+            "description": "Program and arguments, run as given (no shell).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        {
+          "description": "Working directory (through the API, the core's; with `on`, that machine's home).",
+          "name": "cwd",
+          "required": false,
+          "schema": {
+            "description": "Working directory (through the API, the core's; with `on`, that machine's home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Set on top of the core's environment.",
+          "name": "env",
+          "required": false,
+          "schema": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Set on top of the core's environment.",
+            "type": "object"
+          }
+        },
+        {
+          "description": "Run it on another machine (see `hc machine ls`).",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Run it on another machine (see `hc machine ls`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ExecStreamResult"
         }
       }
     },

@@ -266,6 +266,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     crate::remote::conn_gone(&core, &conn);
     crate::remote::peer_left(&core, &conn);
     conn.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+    crate::exec_stream::conn_gone(&conn);
     let key = crate::remote::conn_key(&conn);
     crate::api::forget_puts(&mut core.lock(), |t| t.conn == key);
     writer.abort();
@@ -360,7 +361,10 @@ async fn write_frames(core: Arc<Core>, conn: Arc<Conn>, mut write: Writer) -> io
                 Some(frame) => write.write_all(&frame).await?,
                 None => break,
             }
+            // Between frames: a reader waiting for room needn't wait for a long backlog to end.
+            conn.drained.notify_waiters();
         }
+        conn.drained.notify_waiters();
     }
 }
 
@@ -371,7 +375,10 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
     let mut execs = Execs::default();
     let mut sends = Sends::default();
     while let Some((channel, kind, payload)) = wire::read_frame(read).await? {
-        if channel != 0 && crate::remote::relay_in(core, conn, channel, kind, &payload) {
+        if channel != 0
+            && (crate::remote::relay_in(core, conn, channel, kind, &payload)
+                || crate::exec_stream::input(conn, channel, kind, &payload))
+        {
             continue;
         }
         match (channel, kind) {
@@ -530,6 +537,14 @@ async fn handle(
                 "needs_framed",
                 "attach needs a framed connection",
                 "send hello with framed: true first, or use `hc attach`",
+            )),
+        },
+        Ok(Some((crate::remote::To::Machine(machine), params))) if method == "machine.exec_stream" => match conn {
+            Some(conn) => crate::remote::exec_stream(core, conn, &machine, params).await,
+            None => Err(RpcError::new(
+                "needs_framed",
+                "an exec stream needs a framed connection",
+                "send hello with framed: true first",
             )),
         },
         Ok(Some((to, params))) => crate::remote::forward_to(core, &to, method, params).await,
