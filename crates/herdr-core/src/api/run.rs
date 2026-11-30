@@ -159,9 +159,10 @@ pub(super) async fn start(
             rows,
             identity: identity.clone(),
         };
+        let sleep_after =
+            crate::config::load(&core.paths.config)?.sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
         let id = st.reg.create(new, now_ms())?;
-        st.reg.terminals.get_mut(&id).expect("just created").effective_sleep_after =
-            settings.sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
+        st.reg.terminals.get_mut(&id).expect("just created").effective_sleep_after = sleep_after;
         let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes());
         screen.set_xtversion(&identity);
         if let Some(display) = &p.display {

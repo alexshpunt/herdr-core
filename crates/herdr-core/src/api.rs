@@ -466,9 +466,9 @@ async fn terminal_wake(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcEr
 
 async fn terminal_sleep_options(core: Ctx<'_>, p: SleepOptionsParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    let default = core.settings().sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
     let record = {
         let mut st = core.lock();
+        let default = core.settings().sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
         let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
         if let Some(value) = p.sleep_after {
             t.sleep_after = value;
