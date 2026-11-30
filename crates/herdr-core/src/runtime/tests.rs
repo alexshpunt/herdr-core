@@ -23,7 +23,17 @@ async fn waking_is_announced_before_waiting_for_a_holder() {
         core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
         id
     };
-    let held = core.holder_start.lock().unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let core = core.clone();
+        move || {
+            let _held = core.holder_start.lock().unwrap();
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }
+    });
+    ready_rx.recv().unwrap();
     let wake = tokio::spawn({
         let core = core.clone();
         async move { core.wake_terminal(id).await }
@@ -32,7 +42,8 @@ async fn waking_is_announced_before_waiting_for_a_holder() {
     let state = core.lock().reg.terminals[&id].state.clone();
     let event = rx.try_recv().ok().map(|line| serde_json::from_str::<Value>(&line).unwrap());
     core.lock().stopping = true;
-    drop(held);
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
     let _ = wake.await;
     drop(core);
     remove_root(root);
