@@ -1,7 +1,7 @@
 //! Deliberate sleep and wake of recoverable kept terminals.
 use crate::holder_proto as proto;
 use crate::rpc::RpcError;
-use crate::runtime::{Core, State, now_ms};
+use crate::runtime::{Core, State, WakeReceiver, now_ms};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
@@ -149,132 +149,139 @@ impl Core {
         self.changed.notify_waiters();
     }
 
-    fn wake_failed(&self, id: u32, reason: &str) {
+    fn wake_failed(&self, id: u32, operation: &WakeReceiver, error: RpcError) {
         let mut st = self.lock();
-        if let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| matches!(t.state.as_str(), "asleep" | "waking")) {
+        if !st.wake_ops.get(&id).is_some_and(|tx| tx.subscribe().same_channel(operation)) {
+            return;
+        }
+        if let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.state == "waking") {
             t.state = "asleep".into();
             t.holder = None;
             t.pid = None;
-            t.wake_error = Some(reason.into());
-            self.emit(&mut st, "wake_failed", id, json!({"reason": reason}));
+            t.wake_error = Some(error.message.clone());
+            self.emit(&mut st, "wake_failed", id, json!({"reason": error.message}));
             self.save(&st);
             self.changed.notify_waiters();
+        }
+        if let Some(tx) = st.wake_ops.remove(&id) {
+            tx.send_replace(Some(Err(error)));
         }
     }
 
     pub(crate) async fn wake_terminal(self: &Arc<Self>, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
-        {
-            let st = self.lock();
-            let t = st.reg.terminals.get(&id).expect("resolved terminal");
+        let (mut result, launch) = {
+            let mut st = self.lock();
+            let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
             if t.is_live() && !t.sleeping {
                 return Ok(t.clone());
             }
-            if t.state != "asleep" && t.state != "waking" {
-                return Err(RpcError::new("not_eligible", "terminal is not asleep", "wake an asleep terminal"));
-            }
-        }
-        if let Err(e) = self.ensure_holder().await {
-            let reason = e.to_string();
-            self.wake_failed(id, &reason);
-            self.flush_saved().await?;
-            return Err(RpcError::new("unavailable", reason, "retry wake"));
-        }
-        let base = crate::platform::program_env().await;
-        let launch = {
-            let mut st = self.lock();
-            let t = st.reg.terminals.get(&id).expect("resolved terminal");
             if t.state == "waking" {
-                None
-            } else if t.is_live() {
-                return Ok(t.clone());
-            } else if t.state != "asleep" {
-                return Err(RpcError::new("not_eligible", "terminal is not asleep", "wake an asleep terminal"));
-            } else {
-                let holder = st
-                    .current()
-                    .ok_or_else(|| RpcError::new("unavailable", "no holder", "retry wake"))?
-                    .instance
-                    .clone();
-                let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
-                let cwd = t
-                    .last_cwd
-                    .as_ref()
-                    .filter(|p| std::path::Path::new(p).is_dir())
-                    .cloned()
-                    .unwrap_or_else(|| t.cwd.clone());
-                let env = crate::api::child_env(base, t.restart_env.clone());
-                let (env, scope) = crate::api::terminal_env(self, id, &cwd, env);
-                let argv =
-                    t.recover.clone().filter(|a| !a.is_empty()).ok_or_else(|| {
-                        RpcError::new("not_eligible", "no recovery command", "set a recovery command")
-                    })?;
-                let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
-                if let std::collections::hash_map::Entry::Vacant(entry) = st.screens.entry(id) {
-                    let screen = std::fs::read(self.snapshot_path(id))
-                        .ok()
-                        .and_then(|b| ghostty_vt::Terminal::restore(&b, self.history_bytes()))
-                        .ok_or_else(|| {
-                            RpcError::new("unavailable", "the frozen screen is missing", "inspect the terminal state")
-                        })?;
-                    entry.insert(screen);
-                }
+                let tx = st.wake_ops.get(&id).expect("waking terminal has a wake operation");
+                (tx.subscribe(), false)
+            } else if t.state == "asleep" {
                 let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
                 t.state = "waking".into();
-                t.holder = Some(holder);
-                t.scope = Some(scope);
                 t.wake_error = None;
-                // A wake resumes a terminal; it is not loss recovery followed by a shell.
                 t.recovering = false;
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                st.wake_ops.insert(id, tx);
                 self.emit(&mut st, "waking", id, json!({}));
                 self.save(&st);
-                Some(spawn)
+                self.changed.notify_waiters();
+                (rx, true)
+            } else {
+                return Err(RpcError::new("not_eligible", "terminal is not asleep", "wake an asleep terminal"));
             }
         };
-        if let Some(spawn) = launch {
+        if launch {
             let core = self.clone();
+            let operation = result.clone();
             tokio::spawn(async move {
-                if let Err(e) = core.flush_saved().await {
-                    core.wake_failed(id, &e.message);
-                    return;
-                }
-                let sent = {
-                    let st = core.lock();
-                    if let Some(link) = st.link(id) {
-                        link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if !sent {
-                    core.wake_failed(id, "holder disconnected");
+                if let Err(error) = core.launch_wake(id, &operation).await {
+                    core.wake_failed(id, &operation, error);
                 }
             });
         }
-        let done = self
-            .wait_for(Duration::from_secs(10), |st| st.reg.terminals.get(&id).is_none_or(|t| t.state != "waking"))
-            .await;
-        let result = {
-            let st = self.lock();
-            let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
-            if t.is_live() {
-                Ok(t.clone())
-            } else if done {
-                Err(RpcError::new(
-                    "spawn_failed",
-                    t.wake_error.clone().unwrap_or_else(|| "wake failed".into()),
-                    "check the recovery command",
-                ))
-            } else {
-                Err(RpcError::new(
-                    "unavailable",
-                    "holder did not report wake completion",
-                    "check the terminal before retrying",
-                ))
+        let outcome = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(outcome) = result.borrow_and_update().clone() {
+                    return outcome;
+                }
+                if result.changed().await.is_err() {
+                    return Err(RpcError::new(
+                        "unavailable",
+                        "wake operation ended without a result",
+                        "check the terminal",
+                    ));
+                }
             }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(RpcError::new(
+                "unavailable",
+                "holder did not report wake completion",
+                "check the terminal before retrying",
+            ))
+        });
+        self.flush_saved().await?;
+        outcome
+    }
+
+    async fn launch_wake(&self, id: u32, operation: &WakeReceiver) -> Result<(), RpcError> {
+        self.flush_saved().await?;
+        self.ensure_holder().await.map_err(|e| RpcError::new("unavailable", e.to_string(), "retry wake"))?;
+        let base = crate::platform::program_env().await;
+        let spawn = {
+            let mut st = self.lock();
+            if !st.wake_ops.get(&id).is_some_and(|tx| tx.subscribe().same_channel(operation)) {
+                return Ok(());
+            }
+            let holder =
+                st.current().ok_or_else(|| RpcError::new("unavailable", "no holder", "retry wake"))?.instance.clone();
+            let t = st
+                .reg
+                .terminals
+                .get(&id)
+                .filter(|t| t.state == "waking")
+                .ok_or_else(|| RpcError::new("not_found", "terminal removed or no longer waking", ""))?;
+            let cwd = t
+                .last_cwd
+                .as_ref()
+                .filter(|p| std::path::Path::new(p).is_dir())
+                .cloned()
+                .unwrap_or_else(|| t.cwd.clone());
+            let env = crate::api::child_env(base, t.restart_env.clone());
+            let (env, scope) = crate::api::terminal_env(self, id, &cwd, env);
+            let argv = t
+                .recover
+                .clone()
+                .filter(|a| !a.is_empty())
+                .ok_or_else(|| RpcError::new("not_eligible", "no recovery command", "set a recovery command"))?;
+            let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
+            if let std::collections::hash_map::Entry::Vacant(entry) = st.screens.entry(id) {
+                let screen = std::fs::read(self.snapshot_path(id))
+                    .ok()
+                    .and_then(|b| ghostty_vt::Terminal::restore(&b, self.history_bytes()))
+                    .ok_or_else(|| {
+                        RpcError::new("unavailable", "the frozen screen is missing", "inspect the terminal state")
+                    })?;
+                entry.insert(screen);
+            }
+            let t = st.reg.terminals.get_mut(&id).expect("waking terminal");
+            t.holder = Some(holder);
+            t.scope = Some(scope);
+            self.save(&st);
+            spawn
         };
         self.flush_saved().await?;
-        result
+        let st = self.lock();
+        if !st.wake_ops.get(&id).is_some_and(|tx| tx.subscribe().same_channel(operation)) {
+            return Ok(());
+        }
+        let link = st.link(id).ok_or_else(|| RpcError::new("unavailable", "holder disconnected", "retry wake"))?;
+        link.send(&proto::json_frame(proto::SPAWN, id, &spawn));
+        Ok(())
     }
 
     pub(crate) async fn auto_sleep(self: Arc<Self>) {

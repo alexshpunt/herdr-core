@@ -46,6 +46,9 @@ pub struct Core {
     registry_writer: RegistryWriter,
 }
 
+pub(crate) type WakeResult = Result<crate::terminals::Terminal, crate::rpc::RpcError>;
+pub(crate) type WakeReceiver = tokio::sync::watch::Receiver<Option<WakeResult>>;
+
 #[derive(Default)]
 pub struct State {
     pub reg: Registry,
@@ -86,6 +89,8 @@ pub struct State {
     pub killing: HashSet<u32>,
     /// Sleep transitions being completed by background tasks.
     pub(crate) sleep_ops: HashSet<u32>,
+    /// A wake's spawn acknowledgement belongs to every caller, even if it exits immediately.
+    pub(crate) wake_ops: HashMap<u32, tokio::sync::watch::Sender<Option<WakeResult>>>,
     pub stopping: bool,
     pub machines: Vec<crate::machines::Machine>,
     /// The line to each machine, by its core id, and the task keeping it up.
@@ -792,19 +797,21 @@ impl Core {
     fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, String>) {
         if st.reg.terminals.get(&id).is_some_and(|t| t.state == "waking") {
             let t = st.reg.terminals.get_mut(&id).expect("waking terminal");
-            match result {
+            let outcome = match result {
                 Ok(pid) => {
                     t.state = "live".into();
                     t.pid = Some(pid);
                     t.program_started_ms = Some(now_ms());
                     t.activity_ms = now_ms();
                     t.reason = None;
+                    let started = t.clone();
                     self.emit(st, "woke", id, serde_json::json!({}));
                     let _ = self.jobs.send(crate::notes::Job::Notes(id));
                     st.last_output.remove(&id);
                     for v in st.viewers.remove(&id).unwrap_or_default() {
                         v.conn.with(|out| out.finish(v.channel, br#"{"reason":"woke"}"#));
                     }
+                    Ok(started)
                 }
                 Err(reason) => {
                     t.state = "asleep".into();
@@ -812,7 +819,11 @@ impl Core {
                     t.holder = None;
                     t.wake_error = Some(reason.clone());
                     self.emit(st, "wake_failed", id, serde_json::json!({"reason": reason}));
+                    Err(crate::rpc::RpcError::new("spawn_failed", reason, "check the recovery command"))
                 }
+            };
+            if let Some(tx) = st.wake_ops.remove(&id) {
+                tx.send_replace(Some(outcome));
             }
             self.save(st);
             self.changed.notify_waiters();
