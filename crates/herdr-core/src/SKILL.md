@@ -298,6 +298,20 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   (e.g. `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`) and drop it with
   `--no-recover` when it quits on purpose. `--off` forgets it too. Every API
   client can read it: keep secrets out.
+- Kept terminals with a recovery command sleep after 900 seconds without input,
+  output or status changes. Only idle, done or unreported terminals with no
+  live children and no hold can sleep. `hc sleep <t>` requests sleep now;
+  `hc wake <t>` starts the recovery command in the same terminal. `hc send`
+  wakes first and waits for readiness. `hc read` and attach show the frozen
+  screen while asleep; input is refused. Sleep survives core restart and is
+  not a loss. Streams end on sleep and wake; reattach after `woke`.
+- The API `server.sleep_settings` reads `sleep_after` in seconds; pass
+  `sleep_after` to change the machine default (0 disables automatic sleep),
+  and optional `on` for another machine. `terminal.sleep_options` sets a
+  terminal's `sleep_after` override (0 means never) and `hold` for pending
+  work. Omit a field to leave it unchanged, or set it to null to reset it.
+  Both survive restart. `terminal.get` and `terminal.list` show the effective
+  timeout and its source; list counts `asleep` and `waking` separately.
 - Once work is accepted: `hc kill <t>`, then `hc rm <t>`. Only clean up
   terminals you started; `hc ls` includes your user's other live work.
 - `hc update` also restarts an older running core when the installed binary

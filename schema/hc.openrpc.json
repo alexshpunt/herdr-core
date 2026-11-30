@@ -467,8 +467,24 @@
       },
       "ListResult": {
         "properties": {
+          "asleep": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "finished": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
           "hidden_finished": {
             "description": "Finished terminals left out (see `all`).",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "live": {
+            "description": "Counts among the returned terminals (finished also includes hidden finished).",
             "format": "uint",
             "minimum": 0,
             "type": "integer"
@@ -486,11 +502,20 @@
               "$ref": "#/components/schemas/Terminal"
             },
             "type": "array"
+          },
+          "waking": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
           "terminals",
           "hidden_finished",
+          "live",
+          "asleep",
+          "waking",
+          "finished",
           "machines"
         ],
         "type": "object"
@@ -819,6 +844,13 @@
             "default": false,
             "type": "boolean"
           },
+          "effective_sleep_after": {
+            "default": 900,
+            "description": "Effective timeout in seconds and where it comes from.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "exit_code": {
             "format": "int32",
             "type": [
@@ -855,6 +887,11 @@
               }
             ],
             "description": "What runs in it right now and where (null once it has finished)."
+          },
+          "hold": {
+            "default": false,
+            "description": "Set by a program while its background work needs it alive.",
+            "type": "boolean"
           },
           "identity": {
             "default": "",
@@ -965,8 +1002,32 @@
               "null"
             ]
           },
+          "sleep_after": {
+            "default": null,
+            "description": "Seconds of inactivity before sleep; null uses the machine setting, 0 disables it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sleep_after_source": {
+            "default": "machine",
+            "type": "string"
+          },
+          "slept_at": {
+            "default": null,
+            "description": "When the terminal last went to sleep, milliseconds since the epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "state": {
-            "description": "\"live\" or \"finished\".",
+            "description": "`live`, `asleep`, `waking`, or `finished`.",
             "type": "string"
           },
           "status": {
@@ -1033,6 +1094,14 @@
               }
             ],
             "description": "With `wait`: how the wait ended (exit, a status, or timeout: still running)."
+          },
+          "wake_error": {
+            "default": null,
+            "description": "Why the last wake attempt failed, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1087,6 +1156,19 @@
         ],
         "type": "object"
       },
+      "SleepSettingsResult": {
+        "properties": {
+          "sleep_after": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "sleep_after"
+        ],
+        "type": "object"
+      },
       "Status": {
         "description": "One 7501 record. Words are the program's own; nothing is translated.",
         "properties": {
@@ -1128,6 +1210,12 @@
       },
       "StatusResult": {
         "properties": {
+          "asleep": {
+            "description": "Sleeping and currently waking terminals, counted separately from live and finished.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
           "core": {
             "$ref": "#/components/schemas/CoreInfo"
           },
@@ -1192,6 +1280,11 @@
           },
           "version": {
             "type": "string"
+          },
+          "waking": {
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           }
         },
         "required": [
@@ -1201,7 +1294,9 @@
           "uptime_ms",
           "holders",
           "live",
-          "finished"
+          "finished",
+          "asleep",
+          "waking"
         ],
         "type": "object"
       },
@@ -1317,6 +1412,13 @@
             "default": false,
             "type": "boolean"
           },
+          "effective_sleep_after": {
+            "default": 900,
+            "description": "Effective timeout in seconds and where it comes from.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "exit_code": {
             "format": "int32",
             "type": [
@@ -1353,6 +1455,11 @@
               }
             ],
             "description": "What runs in it right now and where (null once it has finished)."
+          },
+          "hold": {
+            "default": false,
+            "description": "Set by a program while its background work needs it alive.",
+            "type": "boolean"
           },
           "identity": {
             "default": "",
@@ -1456,8 +1563,32 @@
               "null"
             ]
           },
+          "sleep_after": {
+            "default": null,
+            "description": "Seconds of inactivity before sleep; null uses the machine setting, 0 disables it.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "sleep_after_source": {
+            "default": "machine",
+            "type": "string"
+          },
+          "slept_at": {
+            "default": null,
+            "description": "When the terminal last went to sleep, milliseconds since the epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "state": {
-            "description": "\"live\" or \"finished\".",
+            "description": "`live`, `asleep`, `waking`, or `finished`.",
             "type": "string"
           },
           "status": {
@@ -1513,6 +1644,14 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "wake_error": {
+            "default": null,
+            "description": "Why the last wake attempt failed, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -1699,6 +1838,59 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StatusResult"
+        }
+      }
+    },
+    {
+      "description": "Read or change the machine sleep timeout in seconds; zero disables automatic sleep.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        }
+      ],
+      "name": "server.sleep_settings",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Machine name; absent means this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Machine name; absent means this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "sleep_after",
+          "required": false,
+          "schema": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SleepSettingsResult"
         }
       }
     },
@@ -2063,7 +2255,7 @@
       }
     },
     {
-      "description": "Live terminals (all with `all`), optionally filtered by labels.",
+      "description": "Live, asleep and waking terminals (finished too with `all`), optionally filtered by labels.",
       "errors": [],
       "name": "terminal.list",
       "paramStructure": "by-name",
@@ -2100,7 +2292,7 @@
       }
     },
     {
-      "description": "One terminal's facts, live or finished.",
+      "description": "One terminal's facts, including its state and effective sleep timeout.",
       "errors": [
         {
           "code": -32000,
@@ -2407,6 +2599,208 @@
       }
     },
     {
+      "description": "Put an eligible kept terminal to sleep; its screen and record remain.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_eligible"
+          },
+          "message": "not_eligible"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "terminal.sleep",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Who is calling; a parent looking at its child has seen its news.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Who is calling; a parent looking at its child has seen its news.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Wake a sleeping terminal using its recovery command.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_eligible"
+          },
+          "message": "not_eligible"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        }
+      ],
+      "name": "terminal.wake",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Who is calling; a parent looking at its child has seen its news.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Who is calling; a parent looking at its child has seen its news.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Set the terminal sleep timeout override or hold; null resets and an absent field is unchanged.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        }
+      ],
+      "name": "terminal.sleep_options",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "hold",
+          "required": false,
+          "schema": {
+            "default": null,
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "sleep_after",
+          "required": false,
+          "schema": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
       "description": "Set or remove labels (free-form `key=value`, never interpreted).",
       "errors": [
         {
@@ -2471,7 +2865,7 @@
       }
     },
     {
-      "description": "The screen plus `lines` of history as text, live or finished.",
+      "description": "The screen plus `lines` of history as text, including a sleeping terminal's frozen screen.",
       "errors": [
         {
           "code": -32000,
@@ -2531,7 +2925,7 @@
       }
     },
     {
-      "description": "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
+      "description": "Open a raw stream on this framed connection. Asleep or waking terminals show their frozen screen and refuse input; sleep and wake end streams. Reattach after woke or restarted.",
       "errors": [
         {
           "code": -32000,
@@ -2682,7 +3076,7 @@
       }
     },
     {
-      "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
+      "description": "Wake an asleep terminal if needed, then paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
       "errors": [
         {
           "code": -32000,
@@ -2708,9 +3102,23 @@
         {
           "code": -32000,
           "data": {
+            "kind": "asleep"
+          },
+          "message": "asleep"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
         },
         {
           "code": -32000,
@@ -2987,6 +3395,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "asleep"
+          },
+          "message": "asleep"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "unavailable"
           },
           "message": "unavailable"
@@ -3064,6 +3479,13 @@
             "kind": "finished"
           },
           "message": "finished"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "asleep"
+          },
+          "message": "asleep"
         },
         {
           "code": -32000,
@@ -4096,7 +4518,7 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
       "errors": [
         {
           "code": -32000,

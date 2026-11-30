@@ -5,6 +5,9 @@ use super::*;
 /// The program's own status word, else live or how it ended, and its dot.
 pub(super) fn status(t: &Value) -> (String, &'static str) {
     const HOLLOW: &str = "\x1b[2m\u{25cb}\x1b[22m";
+    if let Some(state @ ("asleep" | "waking")) = t["state"].as_str() {
+        return (state.into(), HOLLOW);
+    }
     if t["state"] != "live" {
         let word = match (t["exit_code"].as_i64(), t["signal"].as_i64()) {
             (Some(code), _) => format!("exit {code}"),
@@ -145,7 +148,23 @@ pub(super) fn items(terminals: &[Value], header: bool) -> Vec<picker::Item> {
 
 /// The facts an agent acts on; `hc get` has the full record.
 pub(super) fn short(t: &Value) -> Value {
-    let keep = ["address", "name", "template", "parent", "state", "turn", "exit_code", "signal", "reason", "cwd"];
+    let keep = [
+        "address",
+        "name",
+        "template",
+        "parent",
+        "state",
+        "turn",
+        "exit_code",
+        "signal",
+        "reason",
+        "cwd",
+        "slept_at",
+        "sleep_after",
+        "effective_sleep_after",
+        "sleep_after_source",
+        "hold",
+    ];
     let mut out: serde_json::Map<String, Value> =
         keep.iter().filter_map(|k| t.get(*k).filter(|v| !v.is_null()).map(|v| (k.to_string(), v.clone()))).collect();
     if let Some(word) = t["status"]["state"].as_str() {
@@ -189,6 +208,7 @@ pub(super) fn describe_wait(r: &Value) -> String {
 
 pub(super) fn summary(t: &Value) -> String {
     match t["state"].as_str() {
+        Some(state @ ("asleep" | "waking")) => state.into(),
         Some("live") => match t["status"]["state"].as_str() {
             Some(word) => format!("live, {word} (turn {})", t["turn"]),
             None => "live".into(),

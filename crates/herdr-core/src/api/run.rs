@@ -160,6 +160,8 @@ pub(super) async fn start(
             identity: identity.clone(),
         };
         let id = st.reg.create(new, now_ms())?;
+        st.reg.terminals.get_mut(&id).expect("just created").effective_sleep_after =
+            settings.sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
         let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes());
         screen.set_xtversion(&identity);
         if let Some(display) = &p.display {

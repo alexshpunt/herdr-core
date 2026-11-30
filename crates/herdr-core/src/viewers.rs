@@ -69,10 +69,24 @@ pub struct AttachRequest {
 
 impl Core {
     /// Adds a viewer: queues the first paint, then every live byte follows in order.
-    pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
+    pub fn attach(
+        &self,
+        conn: &Arc<Conn>,
+        id: u32,
+        req: AttachRequest,
+    ) -> Result<(u32, crate::terminals::Terminal), RpcError> {
         let mut st = self.lock();
-        if let Some(t) = st.reg.terminals.get(&id) {
+        let asleep = st.reg.terminals.get(&id).is_some_and(|t| matches!(t.state.as_str(), "asleep" | "waking"));
+        if !asleep && let Some(t) = st.reg.terminals.get(&id) {
             t.check_program()?;
+        }
+        if asleep
+            && !st.screens.contains_key(&id)
+            && let Some(screen) = std::fs::read(self.snapshot_path(id))
+                .ok()
+                .and_then(|b| ghostty_vt::Terminal::restore(&b, self.history_bytes()))
+        {
+            st.screens.insert(id, screen);
         }
         if !st.screens.contains_key(&id) {
             return Err(RpcError::new(
@@ -96,7 +110,7 @@ impl Core {
             answers: Default::default(),
             focused: false,
         });
-        if !req.observe {
+        if !req.observe && !asleep {
             self.apply_size(&mut st, id);
         }
         let paint = first_paint(&st, id, req.history);
@@ -110,7 +124,7 @@ impl Core {
             }
             out.data(channel, &paint);
         });
-        Ok(channel)
+        Ok((channel, st.reg.terminals[&id].clone()))
     }
 
     /// A single runtime task owns image deadlines, including output from holder threads.
@@ -153,6 +167,7 @@ impl Core {
         *st.output_seq.entry(id).or_default() += 1;
         if let Some(t) = st.reg.terminals.get_mut(&id) {
             t.printed += bytes.iter().filter(|b| **b == b'\n').count() as u64;
+            t.activity_ms = crate::runtime::now_ms();
         }
         // While a read scrolls the app, its frames are ours alone: viewers get one repaint after.
         let scrolling = st.stitching.contains(&id);
@@ -270,6 +285,9 @@ impl Core {
         }
         let (status, records, turn, reported) = (t.status.clone(), t.records.clone(), t.turn, t.reported);
         if change.status {
+            if let Some(t) = st.reg.terminals.get_mut(&id) {
+                t.activity_ms = crate::runtime::now_ms();
+            }
             self.emit(
                 st,
                 "status",
@@ -313,6 +331,12 @@ impl Core {
         };
         if let Some(id) = id {
             let answered = Self::viewer(&mut st, conn, channel).unwrap().1.answers.feed(bytes);
+            if st.reg.terminals.get(&id).is_none_or(|t| !t.is_live() || t.sleeping) {
+                return;
+            }
+            if !automatic && !bytes.is_empty() {
+                st.reg.terminals.get_mut(&id).expect("viewer terminal").activity_ms = crate::runtime::now_ms();
+            }
             let mut now = Vec::new();
             let mut from = 0;
             // Insert at the complete answer, before any trailing unfinished APC.

@@ -73,6 +73,8 @@ methods! { Ctx<'_>;
     "server.status" => server_status, Empty => StatusResult,
         "This core's identity, version, pid, uptime, holder and terminal counts.",
         errors [];
+    "server.sleep_settings" => server_sleep_settings, SleepSettingsParams => SleepSettingsResult,
+        "Read or change the machine sleep timeout in seconds; zero disables automatic sleep.", errors ["invalid_params", "config"];
     "server.stop" => server_stop, Empty => StopResult,
         "Stop the core and its programs. Kept terminals remain pending and get new shells when the core next starts.",
         errors [];
@@ -86,10 +88,10 @@ methods! { Ctx<'_>;
         "Templates by name and description, so you can pick a role without knowing its command.",
         errors [];
     "terminal.list" => terminal_list, ListParams => ListResult,
-        "Live terminals (all with `all`), optionally filtered by labels.",
+        "Live, asleep and waking terminals (finished too with `all`), optionally filtered by labels.",
         errors [];
     "terminal.get" => terminal_get, TerminalParams => Public,
-        "One terminal's facts, live or finished.",
+        "One terminal's facts, including its state and effective sleep timeout.",
         errors ["not_found", "machine_unknown"];
     "terminal.process" => terminal_process, ProcessParams => ProcessResult,
         "Register a live process instance or check whether a registered process is in a terminal's foreground. A null result means observation was unavailable.",
@@ -102,27 +104,33 @@ methods! { Ctx<'_>;
         errors ["not_found", "machine_unknown", "live", "unavailable"];
     "terminal.keep" => terminal_keep, KeepParams => Public,
         "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. `recover` sets an argv that runs once instead of that shell after the next loss, then the shell; absent leaves it, empty forgets it. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable"];
+    "terminal.sleep" => terminal_sleep, TerminalParams => Public,
+        "Put an eligible kept terminal to sleep; its screen and record remain.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable"];
+    "terminal.wake" => terminal_wake, TerminalParams => Public,
+        "Wake a sleeping terminal using its recovery command.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable", "spawn_failed"];
+    "terminal.sleep_options" => terminal_sleep_options, SleepOptionsParams => Public,
+        "Set the terminal sleep timeout override or hold; null resets and an absent field is unchanged.", errors ["not_found", "machine_unknown", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => Public,
         "Set or remove labels (free-form `key=value`, never interpreted).",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
-        "The screen plus `lines` of history as text, live or finished.",
+        "The screen plus `lines` of history as text, including a sleeping terminal's frozen screen.",
         errors ["not_found", "machine_unknown"];
     "terminal.attach" => terminal_attach, AttachParams => AttachResult,
-        "Open a raw stream to a live terminal on this framed connection (see `hello` with `framed`). Loss ends the stream even when kept; reattach after the restarted event.",
+        "Open a raw stream on this framed connection. Asleep or waking terminals show their frozen screen and refuse input; sleep and wake end streams. Reattach after woke or restarted.",
         errors ["not_found", "machine_unknown", "finished", "unavailable", "needs_framed"];
     "terminal.send" => terminal_send, SendParams => SendResult,
-        "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "blocked", "status_mismatch", "invalid_params", "config", "cancelled"];
+        "Wake an asleep terminal if needed, then paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
+        errors ["not_found", "machine_unknown", "finished", "asleep", "unavailable", "spawn_failed", "blocked", "status_mismatch", "invalid_params", "config", "cancelled"];
     "terminal.wait" => terminal_wait, WaitParams => crate::wait::WaitResult,
         "Wait until the program is not working (any word but working, or it exited/was lost); already not working returns at once. A program that never reported status is working until it exits. After a send from the same caller, waits for the turn that send started. A message to the caller also ends it: ended false, reason message, from = sender. A timeout is a check-in: ended false, current status.",
         errors ["not_found", "machine_unknown", "invalid_params", "needs_target", "config", "unavailable"];
     "terminal.keys" => terminal_keys, KeysParams => KeysResult,
         "Press named keys, encoded for the program's current keyboard modes, after ~3 s of quiet. Does not wait for an unsent draft.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
+        errors ["not_found", "machine_unknown", "finished", "asleep", "unavailable", "invalid_params"];
     "terminal.interrupt" => terminal_interrupt, InterruptParams => InterruptResult,
         "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
-        errors ["not_found", "machine_unknown", "finished", "unavailable", "invalid_params"];
+        errors ["not_found", "machine_unknown", "finished", "asleep", "unavailable", "invalid_params"];
     "terminal.put" => terminal_put, PutParams => PutResult,
         "Write bytes to a file beside a live terminal, on its machine, for its program to read (a pasted image). Lands in a folder of its own, removed with the terminal; the name is kept (a suffix when taken). On a direct route with chunk support, the timeout applies to each piece. A core sending the whole file to a relay applies its machine timeout to that call. Types nothing: paste the path yourself.",
         errors ["not_found", "machine_unknown", "finished", "invalid_params", "unavailable", "internal"];
@@ -157,7 +165,7 @@ methods! { Ctx<'_>;
         "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",
@@ -243,11 +251,32 @@ async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError
         holder: holders.iter().find(|h| h.current).cloned(),
         holders,
         live,
-        finished: st.reg.terminals.len() - live,
+        finished: st.reg.terminals.values().filter(|t| t.state == "finished").count(),
+        asleep: st.reg.terminals.values().filter(|t| t.state == "asleep").count(),
+        waking: st.reg.terminals.values().filter(|t| t.state == "waking").count(),
         installed_by: crate::client::installed_by().map(String::from),
         keeps_running_after_logout,
         logout_linger_user,
     })
+}
+
+async fn server_sleep_settings(core: Ctx<'_>, p: SleepSettingsParams) -> Result<SleepSettingsResult, RpcError> {
+    let sleep_after = {
+        let mut st = core.lock();
+        if let Some(seconds) = p.sleep_after {
+            crate::config::set_sleep_after(&core.paths.config, seconds)?;
+        }
+        let seconds =
+            crate::config::load(&core.paths.config)?.sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
+        for t in st.reg.terminals.values_mut() {
+            t.effective_sleep_after = t.sleep_after.unwrap_or(seconds);
+            t.sleep_after_source = if t.sleep_after.is_some() { "override" } else { "machine" }.into();
+        }
+        core.save(&st);
+        seconds
+    };
+    core.flush_saved().await?;
+    Ok(SleepSettingsResult { sleep_after })
 }
 
 async fn server_stop(core: Ctx<'_>, _: Empty) -> Result<StopResult, RpcError> {
@@ -289,9 +318,13 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
             .values()
             .filter(|t| p.labels.iter().all(|Label(k, v)| t.labels.get(k) == Some(v)))
             .collect();
-        let hidden = if p.all { 0 } else { matching.iter().filter(|t| !t.is_live()).count() };
-        let terminals: Vec<serde_json::Value> =
-            matching.into_iter().filter(|t| p.all || t.is_live()).cloned().map(|t| json!(Public(t))).collect();
+        let hidden = if p.all { 0 } else { matching.iter().filter(|t| t.state == "finished").count() };
+        let terminals: Vec<serde_json::Value> = matching
+            .into_iter()
+            .filter(|t| p.all || t.state != "finished")
+            .cloned()
+            .map(|t| json!(Public(t)))
+            .collect();
         let machines = if afar { Vec::new() } else { st.machines.clone() };
         (terminals, hidden, machines)
     };
@@ -317,7 +350,10 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
         machines.iter().map(|m| crate::remote::view(&st, m)).collect()
     };
     core.flush_observed().await?;
-    Ok(ListResult { terminals, hidden_finished, machines })
+    let count = |state: &str| terminals.iter().filter(|t| t["state"] == state).count();
+    let (live, asleep, waking, finished) =
+        (count("live"), count("asleep"), count("waking"), count("finished") + hidden_finished);
+    Ok(ListResult { terminals, hidden_finished, machines, live, asleep, waking, finished })
 }
 
 async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
@@ -342,8 +378,24 @@ async fn terminal_process(core: Ctx<'_>, p: ProcessParams) -> Result<ProcessResu
 
 async fn terminal_kill(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
-    if core.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
-        core.lock().killing.insert(id);
+    let live = {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get(&id).expect("resolved terminal");
+        if t.sleeping || t.state == "waking" {
+            return Err(RpcError::new("unavailable", "terminal is changing state", "retry kill"));
+        }
+        if t.state == "asleep" {
+            core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, "killed");
+            core.save(&st);
+            false
+        } else if t.is_live() {
+            st.killing.insert(id);
+            true
+        } else {
+            false
+        }
+    };
+    if live {
         core.kill(&[id]).await;
     }
     core.saw(p.caller.as_deref(), id); // covers the exit it caused
@@ -356,7 +408,7 @@ async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, R
     let id = resolve(core, &p.terminal)?;
     {
         let mut st = core.lock();
-        if st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
+        if st.reg.terminals.get(&id).is_some_and(|t| t.state != "finished") {
             return Err(RpcError::new(
                 "live",
                 format!("{} is still running", crate::terminals::address(id)),
@@ -398,6 +450,39 @@ async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError>
     result
 }
 
+async fn terminal_sleep(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    core.sleep_terminal(id).await.map(Public)
+}
+
+async fn terminal_wake(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    core.core.wake_terminal(id).await.map(Public)
+}
+
+async fn terminal_sleep_options(core: Ctx<'_>, p: SleepOptionsParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    let default = core.settings().sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
+    let record = {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
+        if let Some(value) = p.sleep_after {
+            t.sleep_after = value;
+        }
+        if let Some(value) = p.hold {
+            t.hold = value.unwrap_or(false);
+        }
+        t.effective_sleep_after = t.sleep_after.unwrap_or(default);
+        t.sleep_after_source = if t.sleep_after.is_some() { "override" } else { "machine" }.into();
+        let record = t.clone();
+        core.emit(&mut st, "sleep_options", id, json!({"sleep_after": record.sleep_after, "effective_sleep_after": record.effective_sleep_after, "sleep_after_source": record.sleep_after_source, "hold": record.hold}));
+        core.save(&st);
+        record
+    };
+    core.flush_saved().await?;
+    Ok(Public(record))
+}
+
 async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     {
@@ -417,7 +502,11 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     let id = resolve(core, &p.terminal)?;
     core.saw(p.caller.as_deref(), id);
     // A full-screen app keeps its history to itself: scroll it to read it.
-    let full_screen = core.lock().screens.get(&id).is_some_and(|s| s.alt_screen());
+    let full_screen = {
+        let st = core.lock();
+        st.reg.terminals.get(&id).is_some_and(|t| t.is_live() && !t.sleeping)
+            && st.screens.get(&id).is_some_and(|s| s.alt_screen())
+    };
     if full_screen && p.lines > 0 {
         let lines = p.lines.min(FINISHED_LINES);
         let result = match core.stitch(id, lines).await {
@@ -441,7 +530,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
     let result = {
         let st = core.lock();
         let t = st.reg.terminals.get(&id).expect("resolved");
-        let lines = if t.is_live() { p.lines } else { p.lines.min(FINISHED_LINES) };
+        let lines = if t.state != "finished" { p.lines } else { p.lines.min(FINISHED_LINES) };
         let rows = t.rows as usize;
         let exact = t.screen == "exact";
         let text = core.screen_text(&st, id);
@@ -454,7 +543,7 @@ async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcEr
         if p.lines > kept && t.printed > (kept + rows) as u64 {
             complete = false;
         }
-        if p.lines > 0 && !t.is_live() && t.full_screen {
+        if p.lines > 0 && t.state == "finished" && t.full_screen {
             complete = false;
         }
         ReadResult {
@@ -495,12 +584,12 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
         display: p.display,
         resumed: p.resumed,
     };
-    let channel = core.attach(conn, id, req)?;
+    let (channel, terminal) = core.attach(conn, id, req)?;
     Ok(AttachResult {
         channel,
-        terminal: Public(record(core, id)?),
+        automatic_input: !matches!(terminal.state.as_str(), "asleep" | "waking"),
+        terminal: Public(terminal),
         resize_notifications: p.observe && p.resize_notifications,
-        automatic_input: true,
     })
 }
 
@@ -508,6 +597,11 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
     let id = resolve(core, &p.terminal)?;
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
+    let needs_wake =
+        core.lock().reg.terminals.get(&id).is_some_and(|t| matches!(t.state.as_str(), "asleep" | "waking"));
+    if needs_wake {
+        core.core.wake_terminal(id).await?;
+    }
     let sent = core.send(id, &text, p.force, p.only_if.map(|w| word(&w)).as_deref()).await?;
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id) {
         let mut st = core.lock();

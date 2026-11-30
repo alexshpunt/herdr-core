@@ -46,6 +46,9 @@ pub struct SavedGate {
 }
 
 impl Gate {
+    pub(crate) fn busy(&self) -> bool {
+        self.busy
+    }
     pub fn snapshot(&self) -> Option<SavedGate> {
         if self.last_human.is_none() && self.held.is_empty() {
             return None;
@@ -342,17 +345,24 @@ impl Core {
                 }
                 let left = {
                     let mut st = self.lock();
-                    let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
+                    let finished = || {
                         RpcError::new(
                             "finished",
                             format!("{} has finished", crate::terminals::address(id)),
                             format!("hc read {}", crate::terminals::address(id)),
                         )
-                    })?;
+                    };
+                    let t = st.reg.terminals.get(&id).ok_or_else(finished)?;
                     t.check_program()?;
+                    if !t.is_live() {
+                        return Err(finished());
+                    }
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
                     if left.is_zero() {
                         let prepared = prepare(&st, t)?;
+                        if let Some(t) = st.reg.terminals.get_mut(&id) {
+                            t.activity_ms = crate::runtime::now_ms();
+                        }
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
                         let ends_draft = prepared.1.iter().any(|step| matches!(step, Step::EndDraft(_)));
@@ -488,11 +498,11 @@ impl Core {
         loop {
             let ready = {
                 let st = self.lock();
-                let age = st
-                    .reg
-                    .terminals
-                    .get(&id)
-                    .map(|t| Duration::from_millis(crate::runtime::now_ms().saturating_sub(t.created_ms)));
+                let age = st.reg.terminals.get(&id).map(|t| {
+                    Duration::from_millis(
+                        crate::runtime::now_ms().saturating_sub(t.program_started_ms.unwrap_or(t.created_ms)),
+                    )
+                });
                 age.is_none_or(|age| {
                     age >= Duration::from_millis(STARTUP_MS)
                         || st.last_output.get(&id).map_or(age, Instant::elapsed) >= env_ms("HC_SETTLE_MS", 800)

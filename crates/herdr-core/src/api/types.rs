@@ -19,6 +19,32 @@ pub struct CoreInfo {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Empty {}
+/// Changes to a terminal's sleep policy. Null resets a field; omission leaves it unchanged.
+#[derive(Deserialize, JsonSchema)]
+pub struct SleepOptionsParams {
+    pub terminal: String,
+    #[serde(default, deserialize_with = "present")]
+    pub sleep_after: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "present")]
+    pub hold: Option<Option<bool>>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// Read or set the machine's timeout, in seconds (0 disables automatic sleep).
+#[derive(Deserialize, JsonSchema)]
+pub struct SleepSettingsParams {
+    /// Machine name; absent means this core.
+    pub on: Option<String>,
+    pub sleep_after: Option<u64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SleepSettingsResult {
+    pub sleep_after: u64,
+}
 
 // Request types below are both the API's params (serde, schema) and the CLI's
 // arguments (clap): one definition, one doc comment for `--help` and schema.
@@ -152,6 +178,9 @@ pub struct StatusResult {
     pub holders: Vec<HolderInfo>,
     pub live: usize,
     pub finished: usize,
+    /// Sleeping and currently waking terminals, counted separately from live and finished.
+    pub asleep: usize,
+    pub waking: usize,
     /// The package manager this hc came from (homebrew, nix, mise, or
     /// system package manager): it updates hc, `hc update` won't.
     /// Null for a replaceable plain install.
@@ -356,6 +385,11 @@ pub struct ListResult {
     pub terminals: Vec<serde_json::Value>,
     /// Finished terminals left out (see `all`).
     pub hidden_finished: usize,
+    /// Counts among the returned terminals (finished also includes hidden finished).
+    pub live: usize,
+    pub asleep: usize,
+    pub waking: usize,
+    pub finished: usize,
     /// Machines added here and their lines: one that is not connected is
     /// listed here, not waited on.
     pub machines: Vec<crate::remote::MachineView>,

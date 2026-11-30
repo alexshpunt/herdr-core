@@ -102,7 +102,7 @@ impl Core {
         let t = &st.reg.terminals[&id];
         // Any end the parent hasn't seen is news, a success too: a background
         // build that worked is what it waits to hear. A plain program's shows its last lines.
-        let last = match !t.is_live() && !t.reported {
+        let last = match t.state == "finished" && !t.reported {
             true => last_lines(&self.screen_text(st, id).unwrap_or_default()),
             false => Vec::new(),
         };
@@ -171,7 +171,7 @@ impl Core {
             .terminals
             .values()
             .filter(|t| t.parent.as_deref() == Some(address.as_str()) && t.notify)
-            .filter(|t| t.news > t.seen.max(t.noted) && (stuck(t) || !t.is_live()))
+            .filter(|t| t.news > t.seen.max(t.noted) && (stuck(t) || t.state == "finished"))
             .filter(|t| !st.waiting.contains_key(&(address.clone(), t.id())))
             .map(Terminal::id)
             .collect()
@@ -207,22 +207,53 @@ impl Core {
                 }
                 Job::Orphaned(parent) => {
                     let address = crate::terminals::address(parent);
-                    let kids: Vec<u32> = {
-                        let mut st = self.lock();
-                        let kids: Vec<u32> = st
-                            .reg
-                            .terminals
-                            .values()
-                            .filter(|t| {
-                                t.is_live() && t.die_with_parent && t.parent.as_deref() == Some(address.as_str())
-                            })
-                            .map(Terminal::id)
-                            .collect();
-                        st.killing.extend(&kids);
-                        kids
-                    };
-                    let core = self.clone();
-                    tokio::spawn(async move { core.kill(&kids).await });
+                    let kids: Vec<u32> = self
+                        .lock()
+                        .reg
+                        .terminals
+                        .values()
+                        .filter(|t| {
+                            t.state != "finished" && t.die_with_parent && t.parent.as_deref() == Some(address.as_str())
+                        })
+                        .map(Terminal::id)
+                        .collect();
+                    for id in kids {
+                        let core = self.clone();
+                        tokio::spawn(async move {
+                            loop {
+                                let live = {
+                                    let mut st = core.lock();
+                                    let Some(t) = st.reg.terminals.get(&id) else { return };
+                                    if t.sleeping || t.state == "waking" {
+                                        None
+                                    } else if t.state == "asleep" {
+                                        core.record_finish(
+                                            &mut st,
+                                            id,
+                                            crate::holder_proto::Exit { code: None, signal: None },
+                                            "killed",
+                                        );
+                                        core.save(&st);
+                                        core.changed.notify_waiters();
+                                        return;
+                                    } else if t.is_live() {
+                                        st.killing.insert(id);
+                                        Some(true)
+                                    } else {
+                                        return;
+                                    }
+                                };
+                                if live == Some(true) {
+                                    core.kill(&[id]).await;
+                                    return;
+                                }
+                                core.wait_for(Duration::from_secs(60), |st| {
+                                    st.reg.terminals.get(&id).is_none_or(|t| !t.sleeping && t.state != "waking")
+                                })
+                                .await;
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -236,9 +267,11 @@ impl Core {
     async fn deliver_notes(self: Arc<Self>, parent: u32) {
         let enabled = self.notes_on();
         loop {
-            let ready = |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || can_take_note(t));
+            let ready = |st: &State| {
+                st.reg.terminals.get(&parent).is_none_or(|t| t.state == "finished" || (t.is_live() && can_take_note(t)))
+            };
             while !self.wait_for(Duration::from_secs(60), ready).await {}
-            let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.is_live());
+            let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.state != "finished");
             if !alive || !enabled {
                 break;
             }

@@ -59,6 +59,10 @@ enum Cmd {
     Label(LabelParams),
     /// Keep a live terminal after loss (--off disables).
     Keep(crate::api::KeepParams),
+    /// Put an eligible terminal to sleep, keeping its screen and record.
+    Sleep(TerminalParams),
+    /// Wake a sleeping terminal with its recovery command.
+    Wake(TerminalParams),
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
     /// Wait for your children (--children any) or one terminal; a message to you also ends it.
@@ -431,7 +435,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let r = call("terminal.list", to(&params))?;
             let human = table(&r);
             let rows: Vec<Value> = r["terminals"].as_array().into_iter().flatten().map(short).collect();
-            let mut json = json!({"terminals": rows, "hidden_finished": r["hidden_finished"]});
+            let mut json = json!({"terminals": rows, "hidden_finished": r["hidden_finished"], "live": r["live"], "asleep": r["asleep"], "waking": r["waking"], "finished": r["finished"]});
             if let Some(machines) = r["machines"].as_array().filter(|m| !m.is_empty()) {
                 let keep = |m: &Value| -> Value {
                     let fields = ["name", "state", "since_ms", "why"].into_iter();
@@ -472,6 +476,18 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                 p.recover = Some(Vec::new());
             }
             let r = call("terminal.keep", to(&p))?;
+            let human = describe(&r);
+            Out { json: r, human }
+        }
+        Cmd::Sleep(mut p) => {
+            (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
+            let r = call("terminal.sleep", to(&p))?;
+            let human = describe(&r);
+            Out { json: r, human }
+        }
+        Cmd::Wake(mut p) => {
+            (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
+            let r = call("terminal.wake", to(&p))?;
             let human = describe(&r);
             Out { json: r, human }
         }
@@ -839,6 +855,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("rm", "terminal.rm"),
     ("label", "terminal.label"),
     ("keep", "terminal.keep"),
+    ("sleep", "terminal.sleep"),
+    ("wake", "terminal.wake"),
     ("send", "terminal.send"),
     ("wait", "terminal.wait"),
     ("keys", "terminal.keys"),
@@ -869,6 +887,8 @@ pub const API_ONLY: &[&str] = &[
     "hello",
     "doc.get",
     "doc.set",
+    "server.sleep_settings",
+    "terminal.sleep_options",
     "terminal.put_begin",
     "terminal.put_chunk",
     "terminal.put_finish",
