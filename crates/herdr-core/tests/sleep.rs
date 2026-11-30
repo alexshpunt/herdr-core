@@ -25,6 +25,22 @@ fn sleep_freezes_the_screen_across_restart_and_wake_resumes_in_place() {
 }
 
 #[test]
+fn wake_reports_a_started_program_even_if_it_exits_immediately() {
+    use serde_json::json;
+    let s = Session::new();
+    let t = run(&s, &["--keep", "sleep", "100"]);
+    s.json(&["keep", &t, "--", "sh", "-c", "exit 0"]);
+    s.json(&["sleep", &t]);
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": t}));
+    let awake = s.json(&["wake", &t]);
+    assert_eq!(awake["state"], "live");
+    next_event(&mut events, |e| e["params"]["type"] == "waking");
+    next_event(&mut events, |e| e["params"]["type"] == "woke");
+    wait_until("recovery program exits", || get(&s, &t)["state"] == "finished");
+}
+
+#[test]
 fn sleep_rejects_plain_terminals() {
     let s = Session::new();
     let t = run(&s, &["--keep", "sleep", "100"]);

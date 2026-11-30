@@ -1,6 +1,45 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[tokio::test]
+async fn waking_is_announced_before_waiting_for_a_holder() {
+    use crate::events::{Filter, Sink};
+    use std::sync::atomic::AtomicBool;
+
+    let (core, root) = test_core();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() },
+                now_ms(),
+            )
+            .unwrap();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.state = "asleep".into();
+        t.recover = Some(vec!["sh".into()]);
+        core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
+        id
+    };
+    let held = core.holder_start.lock().unwrap();
+    let wake = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_terminal(id).await }
+    });
+    tokio::task::yield_now().await;
+    let state = core.lock().reg.terminals[&id].state.clone();
+    let event = rx.try_recv().ok().map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    core.lock().stopping = true;
+    drop(held);
+    let _ = wake.await;
+    drop(core);
+    remove_root(root);
+    assert_eq!(state, "waking");
+    assert_eq!(event.unwrap()["params"]["type"], "waking");
+}
+
 #[tokio::test(start_paused = true)]
 async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
     let (core, root) = test_core();
