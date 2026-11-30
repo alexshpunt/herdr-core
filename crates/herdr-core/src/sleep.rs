@@ -228,7 +228,7 @@ impl Core {
         outcome
     }
 
-    async fn launch_wake(&self, id: u32, operation: &WakeReceiver) -> Result<(), RpcError> {
+    async fn launch_wake(self: &Arc<Self>, id: u32, operation: &WakeReceiver) -> Result<(), RpcError> {
         self.flush_saved().await?;
         self.ensure_holder().await.map_err(|e| RpcError::new("unavailable", e.to_string(), "retry wake"))?;
         let base = crate::platform::program_env().await;
