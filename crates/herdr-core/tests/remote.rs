@@ -57,6 +57,103 @@ fn process_observation_follows_the_terminal_to_its_machine() {
     assert_eq!(result["result"]["in_front"], true, "{result}");
 }
 #[test]
+fn remote_snapshots_follow_sleep_wake_and_sleep_options() {
+    let (remote, local) = with_rohan();
+    let terminal = run(&remote, &["--keep", "sh", "-c", "echo before-sleep; exec sleep 100"]);
+    let address = format!("rohan/{terminal}");
+    let params = json!({"terminal": address});
+    let snapshot = || local.connect().call(1, "events.subscribe", params.clone())["result"]["terminals"][0].clone();
+    wait_until("live terminal in the relay snapshot", || snapshot()["state"] == "live");
+    let old_pid = snapshot()["pid"].as_u64().unwrap();
+    let mut events = local.connect();
+    events.call(1, "events.subscribe", params.clone());
+    let mut event = |kind: &str| next_event(&mut events, |e| e["params"]["type"] == kind)["params"]["data"].clone();
+    let recovery = remote.root.join("recovery");
+    remote.json(&["keep", &terminal, "--", recovery.to_str().unwrap()]);
+    wait_until("initial terminal output", || text(&remote, &terminal).contains("before-sleep"));
+
+    let asleep = local.json(&["sleep", &address]);
+    let slept = event("slept");
+    let mirrored = snapshot();
+    assert_eq!(mirrored["state"], "asleep", "snapshot after slept: {mirrored}");
+    assert_eq!(mirrored["slept_at"], slept["at"]);
+    assert_eq!(mirrored["slept_at"], asleep["slept_at"]);
+    assert!(mirrored["pid"].is_null());
+    assert!(mirrored.get("foreground").is_none());
+    assert_eq!(mirrored["recover"], asleep["recover"]);
+
+    assert_eq!(local.err(&["wake", &address]).1["error"]["kind"], "spawn_failed");
+    event("waking");
+    let failure = event("wake_failed");
+    let mirrored = snapshot();
+    assert_eq!(mirrored["state"], "asleep");
+    assert!(mirrored["wake_error"].is_string());
+    assert_eq!(mirrored["wake_error"], failure["reason"]);
+
+    std::fs::write(&recovery, "#!/bin/sh\necho after-wake\nexec sleep 100\n").unwrap();
+    std::fs::set_permissions(&recovery, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // Keep the holder from acknowledging the spawn until we have observed waking.
+    struct FrozenHolder(i32);
+    impl Drop for FrozenHolder {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGCONT) };
+        }
+    }
+    let holder = remote.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap() as i32;
+    let (waking, awake) = std::thread::scope(|scope| {
+        assert_eq!(unsafe { libc::kill(holder, libc::SIGSTOP) }, 0);
+        let frozen = FrozenHolder(holder);
+        let wake = scope.spawn(|| local.json(&["wake", &address]));
+        event("waking");
+        let waking = snapshot();
+        drop(frozen);
+        (waking, wake.join().unwrap())
+    });
+    let woke = event("woke");
+    assert_eq!(waking["state"], "waking");
+    assert!(waking["wake_error"].is_null());
+    assert!(waking["pid"].is_null());
+    assert_eq!(woke["pid"], awake["pid"]);
+    let mirrored = snapshot();
+    assert_eq!(mirrored["state"], "live");
+    assert_eq!(mirrored["slept_at"], asleep["slept_at"]);
+    assert!(mirrored["wake_error"].is_null());
+    let new_pid = mirrored["pid"].as_u64().unwrap();
+    assert_ne!(new_pid, old_pid);
+    assert_eq!(mirrored["pid"], awake["pid"]);
+    assert_eq!(get(&local, &address)["pid"], awake["pid"]);
+    let list = local.connect().call(1, "terminal.list", json!({}));
+    let listed = list["result"]["terminals"].as_array().unwrap().iter().find(|t| t["address"] == address).unwrap();
+    assert_eq!(listed["pid"], awake["pid"]);
+    wait_until("recovery terminal output", || text(&remote, &terminal).contains("after-wake"));
+
+    let options =
+        local.connect().call(1, "terminal.sleep_options", json!({"terminal": address, "sleep_after": 0, "hold": true}));
+    assert!(options["result"].is_object(), "{options}");
+    event("sleep_options");
+    let mirrored = snapshot();
+    assert_eq!(mirrored["sleep_after"], 0);
+    assert_eq!(mirrored["effective_sleep_after"], 0);
+    assert_eq!(mirrored["sleep_after_source"], "override");
+    assert_eq!(mirrored["hold"], true);
+
+    let cleared = local.connect().call(1, "terminal.sleep_options", json!({"terminal": address, "sleep_after": null}));
+    assert!(cleared["result"].is_object(), "{cleared}");
+    event("sleep_options");
+    assert!(snapshot()["sleep_after"].is_null());
+
+    let seconds = cleared["result"]["effective_sleep_after"].as_u64().unwrap() + 60;
+    let settings = local.connect().call(1, "server.sleep_settings", json!({"on": "rohan", "sleep_after": seconds}));
+    assert_eq!(settings["result"]["sleep_after"], seconds);
+    event("sleep_options");
+    let mirrored = snapshot();
+    assert!(mirrored["sleep_after"].is_null());
+    assert_eq!(mirrored["effective_sleep_after"], seconds);
+    assert_eq!(mirrored["sleep_after_source"], "machine");
+    assert_eq!(mirrored["hold"], true);
+}
+
+#[test]
 fn remote_sends_outlive_a_draft_but_not_a_lost_or_frozen_line() {
     use std::time::{Duration, Instant};
     let mut rohan = Session::new();
