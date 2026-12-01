@@ -1,11 +1,13 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 SCRIPT = Path(__file__).with_name("fork-sync.py")
+RESOLVER = SCRIPT.with_name("fork-resolve-conflicts")
 
 
 def git(where, *args):
@@ -47,8 +49,8 @@ class ForkSync(unittest.TestCase):
             return json.loads(result.stdout)
         self.assertNotEqual(result.returncode, 0)
 
-    def prepare(self, ok=True):
-        return self.sync("prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", ok=ok)
+    def prepare(self, *args, ok=True):
+        return self.sync("prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", *args, ok=ok)
 
     def publish(self, candidate, ok=True):
         return self.sync("publish", "--branch", candidate["branch"], "--sha", candidate["sha"], ok=ok)
@@ -93,6 +95,56 @@ class ForkSync(unittest.TestCase):
         script = self.root / "resolver.py"
         script.write_text("from pathlib import Path\n" + body)
         return "python3 " + str(script)
+
+    def install_fork_resolver(self):
+        target = self.work / "scripts" / RESOLVER.name
+        target.parent.mkdir()
+        shutil.copy2(RESOLVER, target)
+        git(self.work, "add", str(target))
+        git(self.work, "commit", "-m", "Install fork resolver")
+        return str(target.relative_to(self.work))
+
+    def instructions_conflict(self, deleted_by_fork=True):
+        self.commit(self.upstream, "AGENTS.md", "common instructions")
+        git(self.work, "pull", str(self.upstream), "master", "--no-rebase")
+        deleted, modified = (self.work, self.upstream) if deleted_by_fork else (self.upstream, self.work)
+        git(deleted, "rm", "AGENTS.md")
+        git(deleted, "commit", "-m", "Remove repository instructions")
+        self.commit(modified, "AGENTS.md", "updated instructions")
+
+    def test_upstream_edits_do_not_restore_deleted_root_instructions(self):
+        resolver = self.install_fork_resolver()
+        self.instructions_conflict()
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        fork_head = git(self.work, "rev-parse", "HEAD")
+        upstream_head = git(self.upstream, "rev-parse", "HEAD")
+
+        candidate = self.prepare("--resolver", resolver)
+
+        sha = candidate["sha"]
+        self.assertEqual(git(self.work, "rev-list", "--parents", "-n1", sha).split(), [sha, fork_head, upstream_head])
+        self.assertEqual(git(self.work, "ls-tree", sha, "--", "AGENTS.md"), "")
+        self.assertEqual(git(self.work, "show", sha + ":upstream.txt"), "new upstream")
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+
+    def test_instruction_conflict_with_other_conflicts_needs_manual_merge(self):
+        resolver = self.install_fork_resolver()
+        self.instructions_conflict()
+        self.conflict()
+
+        self.prepare("--resolver", resolver, ok=False)
+
+        self.assertEqual(git(self.work, "diff", "--name-only", "--diff-filter=U").splitlines(), ["AGENTS.md", "base.txt"])
+        self.assertEqual((self.work / "AGENTS.md").read_text(), "updated instructions")
+
+    def test_upstream_deletion_does_not_resolve_modified_fork_instructions(self):
+        resolver = self.install_fork_resolver()
+        self.instructions_conflict(deleted_by_fork=False)
+
+        self.prepare("--resolver", resolver, ok=False)
+
+        self.assertEqual(git(self.work, "status", "--porcelain"), "UD AGENTS.md")
+        self.assertEqual((self.work / "AGENTS.md").read_text(), "updated instructions")
 
     def test_a_resolved_conflict_becomes_a_candidate(self):
         self.conflict()
