@@ -5,6 +5,9 @@
 //! run the same everywhere; that is why it has no libtest harness (its header would
 //! land in the programs' pipes).
 
+#[path = "exec_stream/options.rs"]
+mod options;
+
 use herdr_core::wire;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -20,8 +23,12 @@ fn main() {
     if let Ok(mode) = std::env::var("HC_STREAM_HELPER") {
         helper(&mode);
     }
-    let filters: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
+    let options = options::parse(std::env::args().skip(1)).unwrap_or_else(|error| {
+        eprintln!("error: {error}");
+        std::process::exit(2);
+    });
     let tests: &[(&str, fn())] = &[
+        ("harness_selects_tests_with_libtest_options", harness_selects_tests_with_libtest_options),
         ("stdout_arrives_while_the_program_still_runs", stdout_arrives_while_the_program_still_runs),
         ("a_line_round_trip_is_fast", a_line_round_trip_is_fast),
         (
@@ -42,10 +49,16 @@ fn main() {
             a_machine_without_exec_streams_runs_it_through_its_transport,
         ),
     ];
+    let selected: Vec<_> = tests.iter().filter(|(name, _)| options.matches(name)).collect();
+    if options.list {
+        for (name, _) in selected {
+            println!("{name}: test");
+        }
+        return;
+    }
+    eprintln!("\nrunning {} tests", selected.len());
     let mut failed = Vec::new();
-    for (name, test) in
-        tests.iter().filter(|(n, _)| filters.is_empty() || filters.iter().any(|f| n.contains(f.as_str())))
-    {
+    for (name, test) in &selected {
         eprint!("test {name} ... ");
         match std::panic::catch_unwind(test) {
             Ok(()) => eprintln!("ok"),
@@ -55,6 +68,13 @@ fn main() {
             }
         }
     }
+    eprintln!(
+        "\ntest result: {}. {} passed; {} failed; {} filtered out",
+        if failed.is_empty() { "ok" } else { "FAILED" },
+        selected.len() - failed.len(),
+        failed.len(),
+        tests.len() - selected.len()
+    );
     if !failed.is_empty() {
         eprintln!("\nfailed: {failed:?}");
         std::process::exit(1);
@@ -420,6 +440,20 @@ fn gone(what: &str, pid: u32) {
 }
 
 // ---- Tests ----------------------------------------------------------------------------
+
+fn harness_selects_tests_with_libtest_options() {
+    let run = |args: &[&str]| {
+        let output =
+            Command::new(std::env::current_exe().unwrap()).env_remove("HC_STREAM_HELPER").args(args).output().unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let all = run(&["--list", "--test-threads", "2"]);
+    assert!(all.lines().any(|line| line == "a_stream_on_a_machine_is_relayed_both_ways: test"));
+    let exact = run(&["--list", "--test-threads=2", "--nocapture", "--exact", "a_plain_connection_is_refused"]);
+    assert_eq!(exact.lines().collect::<Vec<_>>(), ["a_plain_connection_is_refused: test"]);
+    assert!(run(&["--list", "--exact", "a_plain_connection"]).is_empty());
+}
 
 fn stdout_arrives_while_the_program_still_runs() {
     let s = Session::new();
