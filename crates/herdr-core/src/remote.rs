@@ -632,7 +632,40 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "turn" => set(record, &["turn"]),
         "title" => set(record, &["title"]),
         "labels" => set(record, &["labels"]),
-        "keep" => set(record, &["keep"]),
+        "keep" => {
+            set(record, &["keep"]);
+            if let Some(recover) = data.get("recover") {
+                if recover.is_null() {
+                    record.as_object_mut().map(|r| r.remove("recover"));
+                } else {
+                    record["recover"] = recover.clone();
+                }
+            }
+        }
+        "slept" => {
+            record["state"] = "asleep".into();
+            record["slept_at"] = data["at"].clone();
+            record["pid"] = Value::Null;
+            record["reason"] = Value::Null;
+            record.as_object_mut().map(|r| r.remove("foreground"));
+        }
+        "waking" => {
+            record["state"] = "waking".into();
+            record["wake_error"] = Value::Null;
+        }
+        "woke" => {
+            record["state"] = "live".into();
+            // Older cores omit the new PID. Do not retain the pre-sleep PID.
+            set(record, &["pid"]);
+            record["reason"] = Value::Null;
+            record["wake_error"] = Value::Null;
+        }
+        "wake_failed" => {
+            record["state"] = "asleep".into();
+            record["pid"] = Value::Null;
+            record["wake_error"] = data["reason"].clone();
+        }
+        "sleep_options" => set(record, &["sleep_after", "effective_sleep_after", "sleep_after_source", "hold"]),
         "size" => set(record, &["cols", "rows"]),
         "foreground" => record["foreground"] = data.clone(),
         _ => {}

@@ -272,9 +272,23 @@ async fn server_sleep_settings(core: Ctx<'_>, p: SleepSettingsParams) -> Result<
         }
         let seconds =
             crate::config::load(&core.paths.config)?.sleep_after.unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
-        for t in st.reg.terminals.values_mut() {
-            t.effective_sleep_after = t.sleep_after.unwrap_or(seconds);
-            t.sleep_after_source = if t.sleep_after.is_some() { "override" } else { "machine" }.into();
+        let changed: Vec<_> = st
+            .reg
+            .terminals
+            .iter_mut()
+            .filter_map(|(&id, t)| {
+                let effective = t.sleep_after.unwrap_or(seconds);
+                let source = if t.sleep_after.is_some() { "override" } else { "machine" };
+                if t.effective_sleep_after == effective && t.sleep_after_source == source {
+                    return None;
+                }
+                t.effective_sleep_after = effective;
+                t.sleep_after_source = source.into();
+                Some((id, sleep_options_data(t)))
+            })
+            .collect();
+        for (id, data) in changed {
+            core.emit(&mut st, "sleep_options", id, data);
         }
         core.save(&st);
         seconds
@@ -464,6 +478,15 @@ async fn terminal_wake(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcEr
     core.core.wake_terminal(id).await.map(Public)
 }
 
+fn sleep_options_data(t: &Terminal) -> serde_json::Value {
+    json!({
+        "sleep_after": t.sleep_after,
+        "effective_sleep_after": t.effective_sleep_after,
+        "sleep_after_source": t.sleep_after_source,
+        "hold": t.hold,
+    })
+}
+
 async fn terminal_sleep_options(core: Ctx<'_>, p: SleepOptionsParams) -> Result<Public, RpcError> {
     let id = resolve(core, &p.terminal)?;
     let record = {
@@ -479,7 +502,7 @@ async fn terminal_sleep_options(core: Ctx<'_>, p: SleepOptionsParams) -> Result<
         t.effective_sleep_after = t.sleep_after.unwrap_or(default);
         t.sleep_after_source = if t.sleep_after.is_some() { "override" } else { "machine" }.into();
         let record = t.clone();
-        core.emit(&mut st, "sleep_options", id, json!({"sleep_after": record.sleep_after, "effective_sleep_after": record.effective_sleep_after, "sleep_after_source": record.sleep_after_source, "hold": record.hold}));
+        core.emit(&mut st, "sleep_options", id, sleep_options_data(&record));
         core.save(&st);
         record
     };

@@ -836,7 +836,7 @@ impl Core {
                     t.activity_ms = now_ms();
                     t.reason = None;
                     let started = t.clone();
-                    self.emit(st, "woke", id, serde_json::json!({}));
+                    self.emit(st, "woke", id, serde_json::json!({"pid": pid}));
                     let _ = self.jobs.send(crate::notes::Job::Notes(id));
                     st.last_output.remove(&id);
                     for v in st.viewers.remove(&id).unwrap_or_default() {
