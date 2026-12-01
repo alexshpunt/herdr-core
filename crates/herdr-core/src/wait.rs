@@ -158,6 +158,9 @@ impl Core {
         let _registered = Registered { core: self, id, events: tx, output: out_tx };
         let result =
             |ended: bool, reason: &str, word: Option<Option<String>>| self.wait_result(id, ended, reason, word);
+        if start.as_ref().is_some_and(|t| matches!(t.state.as_str(), "asleep" | "waking")) {
+            return result(false, "asleep", None);
+        }
         let Some(start) = start.filter(|t| t.is_live() && !t.program_lost()) else {
             return result(true, "exit", None);
         };

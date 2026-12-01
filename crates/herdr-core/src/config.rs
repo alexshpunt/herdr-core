@@ -29,6 +29,8 @@ pub struct Config {
     pub history_mb: Option<f64>,
     /// After a kept program is lost, show its last saved screen above the new shell (default off).
     pub restore_screen: Option<bool>,
+    /// Seconds of inactivity before an eligible terminal sleeps (default 900, 0 disables).
+    pub sleep_after: Option<u64>,
     /// Where the core listens (default under $XDG_RUNTIME_DIR). `HC_SOCKET` wins.
     pub socket: Option<String>,
     /// Seconds another machine gets to answer a call (a wait gets its own
@@ -87,6 +89,39 @@ pub fn load(path: &Path) -> Result<Config, RpcError> {
     }
 }
 
+/// Change one root value without rewriting unrelated settings or comments.
+fn set_sleep_after_text(text: &str, seconds: u64) -> Result<String, RpcError> {
+    if seconds > i64::MAX as u64 {
+        return Err(RpcError::invalid_params("sleep_after is too large for TOML"));
+    }
+    let _: Config = toml::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    #[derive(Deserialize)]
+    struct Setting {
+        sleep_after: Option<toml::Spanned<u64>>,
+    }
+    let setting: Setting = toml::from_str(text).map_err(|e| invalid(e.to_string()))?;
+    let mut updated = text.to_owned();
+    if let Some(old) = setting.sleep_after {
+        updated.replace_range(old.span(), &seconds.to_string());
+    } else {
+        updated.insert_str(0, &format!("sleep_after = {seconds}\n"));
+    }
+    Ok(updated)
+}
+
+pub fn set_sleep_after(path: &Path, seconds: u64) -> Result<(), RpcError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(invalid(format!("{}: {e}", path.display()))),
+    };
+    let updated = set_sleep_after_text(&text, seconds)?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| invalid(format!("{}: {e}", parent.display())))?;
+    }
+    crate::paths::write_atomic(path, updated.as_bytes()).map_err(|e| invalid(format!("{}: {e}", path.display())))
+}
+
 /// Delivery must keep running even while the config is being fixed.
 pub fn delivery(path: &Path) -> Config {
     load(path).unwrap_or_else(|error| {
@@ -139,6 +174,17 @@ mod tests {
                 assert!(toml::from_str::<Config>(&format!("{setting} = {value}")).is_err());
             }
         }
+    }
+
+    #[test]
+    fn sleep_setting_updates_only_its_value_and_preserves_the_rest_of_the_file() {
+        let original = "# before\n\"sleep_after\" = 900 # timeout\n[other]\nvalue = 'untouched'\n";
+        assert_eq!(
+            set_sleep_after_text(original, 30).unwrap(),
+            "# before\n\"sleep_after\" = 30 # timeout\n[other]\nvalue = 'untouched'\n"
+        );
+        assert_eq!(set_sleep_after_text("[other]\nvalue = 1\n", 0).unwrap(), "sleep_after = 0\n[other]\nvalue = 1\n");
+        assert!(set_sleep_after_text("sleep_after = [", 1).is_err());
     }
 
     #[test]

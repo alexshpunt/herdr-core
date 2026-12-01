@@ -28,6 +28,7 @@ mod restart;
 pub mod rpc;
 pub mod runtime;
 pub mod server;
+mod sleep;
 pub mod status;
 pub mod stitch;
 pub mod sweep;

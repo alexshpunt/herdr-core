@@ -825,6 +825,9 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.rm",
     "terminal.label",
     "terminal.keep",
+    "terminal.sleep",
+    "terminal.wake",
+    "terminal.sleep_options",
     "terminal.read",
     "terminal.send",
     "terminal.keys",
@@ -863,6 +866,7 @@ pub fn route(core: &Core, method: &str, params: &Value) -> Result<Option<(To, Va
     let to = if matches!(
         method,
         "terminal.run"
+            | "server.sleep_settings"
             | "machine.exec"
             | "machine.exec_stream"
             | "file.read"

@@ -9,6 +9,15 @@ use std::collections::BTreeMap;
 pub const RETAIN_MS: u64 = 24 * 60 * 60 * 1000;
 pub const MAX_FINISHED: usize = 500;
 pub const KEEP_RETRY_MS: u64 = 1500;
+pub const DEFAULT_SLEEP_AFTER: u64 = 900;
+
+fn default_sleep_after() -> u64 {
+    DEFAULT_SLEEP_AFTER
+}
+
+fn default_sleep_source() -> String {
+    "machine".into()
+}
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Terminal {
@@ -39,8 +48,31 @@ pub struct Terminal {
     pub restart_delay_ms: u64,
     #[serde(default)]
     pub program_started_ms: Option<u64>,
-    /// "live" or "finished".
+    /// `live`, `asleep`, `waking`, or `finished`.
     pub state: String,
+    /// When the terminal last went to sleep, milliseconds since the epoch.
+    #[serde(default)]
+    pub slept_at: Option<u64>,
+    /// Seconds of inactivity before sleep; null uses the machine setting, 0 disables it.
+    #[serde(default)]
+    pub sleep_after: Option<u64>,
+    /// Effective timeout in seconds and where it comes from.
+    #[serde(default = "default_sleep_after")]
+    pub effective_sleep_after: u64,
+    #[serde(default = "default_sleep_source")]
+    pub sleep_after_source: String,
+    /// Set by a program while its background work needs it alive.
+    #[serde(default)]
+    pub hold: bool,
+    /// Why the last wake attempt failed, if any.
+    #[serde(default)]
+    pub wake_error: Option<String>,
+    /// Last input, output or status change, milliseconds since the epoch.
+    #[serde(default)]
+    pub activity_ms: u64,
+    /// Sleep was requested and its process has not yet been reaped.
+    #[serde(default)]
+    pub sleeping: bool,
     pub pid: Option<u32>,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
@@ -161,6 +193,13 @@ impl Terminal {
     }
 
     pub fn check_program(&self) -> Result<(), RpcError> {
+        if self.sleeping || matches!(self.state.as_str(), "asleep" | "waking") {
+            return Err(RpcError::new(
+                "asleep",
+                format!("{} has no available program", self.address),
+                "wake the terminal first",
+            ));
+        }
         if self.is_live() && self.pid.is_none() && self.reason.is_some() {
             return Err(RpcError::new(
                 "unavailable",
@@ -283,6 +322,14 @@ impl Registry {
                 restart_delay_ms: 0,
                 program_started_ms: None,
                 state: "live".into(),
+                slept_at: None,
+                sleep_after: None,
+                effective_sleep_after: DEFAULT_SLEEP_AFTER,
+                sleep_after_source: default_sleep_source(),
+                hold: false,
+                wake_error: None,
+                activity_ms: now_ms,
+                sleeping: false,
                 pid: None,
                 exit_code: None,
                 signal: None,
@@ -327,7 +374,7 @@ impl Registry {
     }
 
     fn live_named(&self, name: &str) -> Option<&Terminal> {
-        self.terminals.values().find(|t| t.is_live() && t.name.as_deref() == Some(name))
+        self.terminals.values().find(|t| t.state != "finished" && t.name.as_deref() == Some(name))
     }
 
     /// An id means that terminal forever; a name means whoever holds it now,
@@ -345,7 +392,9 @@ impl Registry {
     }
 
     pub fn finish(&mut self, id: u32, code: Option<i32>, signal: Option<i32>, reason: &str, now_ms: u64) {
-        if let Some(t) = self.terminals.get_mut(&id).filter(|t| t.is_live()) {
+        if let Some(t) =
+            self.terminals.get_mut(&id).filter(|t| t.is_live() || (t.state == "asleep" && reason == "killed"))
+        {
             let pending = t.keep
                 && matches!(
                     reason,
@@ -440,6 +489,8 @@ const PRIVATE: &[&str] = &[
     "restart_delay_ms",
     "program_started_ms",
     "recovering",
+    "activity_ms",
+    "sleeping",
 ];
 
 /// A terminal as clients see it (API results, events): its facts, without

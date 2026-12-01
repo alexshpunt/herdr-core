@@ -38,14 +38,14 @@ fn resize_drags_serialize_nothing_without_observers_and_only_latest_when_stalled
         display: Display::default(),
         resumed: false,
     };
-    let channel = core.attach(&leader, id, request(false, false)).unwrap();
+    let channel = core.attach(&leader, id, request(false, false)).unwrap().0;
     PAINTS.set(0);
     for cols in 81..100 {
         core.viewer_resize(&leader, channel, cols, 24);
     }
     assert_eq!(PAINTS.get(), 0, "desktop-only drags must not serialize paints");
     let observer = Arc::new(Conn::default());
-    let observed = core.attach(&observer, id, request(true, true)).unwrap();
+    let observed = core.attach(&observer, id, request(true, true)).unwrap().0;
     observer.with(|out| {
         out.resume(observed);
         out.data(observed, &vec![b'x'; wire::WINDOW]);

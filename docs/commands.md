@@ -26,6 +26,8 @@ Terminals
   label <t> k=v...            set labels
   keep <t> [--off]            replace lost programs with a shell (also run --keep)
                               signal death recovers too; streams end on loss, reattach
+  sleep <t>                   end an eligible program, keep its screen and record
+  wake <t>                    resume a sleeping terminal with its recovery command
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -622,6 +624,21 @@ Options:
   -h, --help  Print help
 ```
 
+## hc sleep
+
+```text
+Put an eligible terminal to sleep, keeping its screen and record
+
+Usage: hc sleep [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
+```
+
 ## hc templates
 
 ```text
@@ -679,4 +696,19 @@ Options:
 
   -h, --help
           Print help (see a summary with '-h')
+```
+
+## hc wake
+
+```text
+Wake a sleeping terminal with its recovery command
+
+Usage: hc wake [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```

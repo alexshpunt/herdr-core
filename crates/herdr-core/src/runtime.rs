@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
+mod finish;
 mod persistence;
 use persistence::RegistryWriter;
 
@@ -44,6 +45,9 @@ pub struct Core {
     pub(crate) image_due: Notify,
     registry_writer: RegistryWriter,
 }
+
+pub(crate) type WakeResult = Result<crate::terminals::Terminal, crate::rpc::RpcError>;
+pub(crate) type WakeReceiver = tokio::sync::watch::Receiver<Option<WakeResult>>;
 
 #[derive(Default)]
 pub struct State {
@@ -83,6 +87,10 @@ pub struct State {
     pub holders: Vec<Link>,
     pub pending: HashMap<u32, oneshot::Sender<Result<crate::terminals::Terminal, String>>>,
     pub killing: HashSet<u32>,
+    /// Sleep transitions being completed by background tasks.
+    pub(crate) sleep_ops: HashSet<u32>,
+    /// A wake's spawn acknowledgement belongs to every caller, even if it exits immediately.
+    pub(crate) wake_ops: HashMap<u32, tokio::sync::watch::Sender<Option<WakeResult>>>,
     pub stopping: bool,
     pub machines: Vec<crate::machines::Machine>,
     /// The line to each machine, by its core id, and the task keeping it up.
@@ -200,7 +208,25 @@ impl Core {
     }
 
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
-        let reg: Registry = read_state(&paths.state.join("terminals.json"))?;
+        let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
+        let sleep_after = crate::config::load(&paths.config)
+            .unwrap_or_default()
+            .sleep_after
+            .unwrap_or(crate::terminals::DEFAULT_SLEEP_AFTER);
+        for t in reg.terminals.values_mut() {
+            // Old records have no activity timestamp; give them a full idle period.
+            if t.activity_ms == 0 {
+                t.activity_ms = now_ms();
+            }
+            t.effective_sleep_after = t.sleep_after.unwrap_or(sleep_after);
+            t.sleep_after_source = if t.sleep_after.is_some() { "override" } else { "machine" }.into();
+            if t.state == "waking" {
+                t.state = "asleep".into();
+                t.pid = None;
+                t.holder = None;
+                t.wake_error = Some("core restarted during wake".into());
+            }
+        }
         let docs_path = paths.state.join("docs.json");
         let docs = read_state(&docs_path).unwrap_or_else(|e| {
             let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
@@ -526,7 +552,11 @@ impl Core {
                 }
             }
             let tail = tails.remove(&id).unwrap_or_default();
-            let saved = if handover {
+            let saved = if st.reg.terminals[&id].sleeping {
+                std::fs::read(self.snapshot_path(id))
+                    .ok()
+                    .and_then(|bytes| Screen::restore(&bytes, self.history_bytes()))
+            } else if handover {
                 self.take_saved_screen(id)
             } else {
                 let _ = std::fs::remove_file(self.snapshot_path(id));
@@ -654,13 +684,17 @@ impl Core {
             .reg
             .terminals
             .values()
-            .filter(|t| t.is_live() && t.holder.as_deref() == Some(instance.as_str()))
+            .filter(|t| (t.is_live() || t.state == "waking") && t.holder.as_deref() == Some(instance.as_str()))
             .map(|t| t.id())
             .collect();
         // Its programs may have outlived it (closing the PTY is only a hangup).
         self.sweep_in_background(theirs.iter().filter_map(|id| st.reg.terminals[id].scope.clone()).collect());
         for id in theirs {
-            self.record_finish(&mut st, id, Exit { code: None, signal: None }, "holder_lost");
+            if st.reg.terminals[&id].state == "waking" {
+                self.spawn_result(&mut st, &instance, id, Err("holder lost during wake".into()));
+            } else {
+                self.record_finish(&mut st, id, Exit { code: None, signal: None }, "holder_lost");
+            }
         }
         if current {
             for (_, tx) in st.pending.drain() {
@@ -761,6 +795,40 @@ impl Core {
     }
 
     fn spawn_result(&self, st: &mut State, instance: &str, id: u32, result: Result<u32, String>) {
+        if st.reg.terminals.get(&id).is_some_and(|t| t.state == "waking") {
+            let t = st.reg.terminals.get_mut(&id).expect("waking terminal");
+            let outcome = match result {
+                Ok(pid) => {
+                    t.state = "live".into();
+                    t.pid = Some(pid);
+                    t.program_started_ms = Some(now_ms());
+                    t.activity_ms = now_ms();
+                    t.reason = None;
+                    let started = t.clone();
+                    self.emit(st, "woke", id, serde_json::json!({}));
+                    let _ = self.jobs.send(crate::notes::Job::Notes(id));
+                    st.last_output.remove(&id);
+                    for v in st.viewers.remove(&id).unwrap_or_default() {
+                        v.conn.with(|out| out.finish(v.channel, br#"{"reason":"woke"}"#));
+                    }
+                    Ok(started)
+                }
+                Err(reason) => {
+                    t.state = "asleep".into();
+                    t.pid = None;
+                    t.holder = None;
+                    t.wake_error = Some(reason.clone());
+                    self.emit(st, "wake_failed", id, serde_json::json!({"reason": reason}));
+                    Err(crate::rpc::RpcError::new("spawn_failed", reason, "check the recovery command"))
+                }
+            };
+            if let Some(tx) = st.wake_ops.remove(&id) {
+                tx.send_replace(Some(outcome));
+            }
+            self.save(st);
+            self.changed.notify_waiters();
+            return;
+        }
         // Recorded here, on the thread that also handles exits, so `created`
         // always comes before `finished`.
         let waiting = st.pending.get(&id).is_some_and(|tx| !tx.is_closed());
@@ -794,80 +862,6 @@ impl Core {
         };
         if let Some(tx) = st.pending.remove(&id) {
             let _ = tx.send(result);
-        }
-    }
-
-    /// A program ended: record it, keep its final screen on disk, let the holder forget it.
-    pub fn finish(&self, st: &mut State, id: u32, exit: Exit) {
-        let reason = finish_reason(st.killing.contains(&id), st.stopping, platform::host_shutdown_in_progress());
-        if let Some(link) = st.link(id) {
-            link.send(&proto::frame(proto::RELEASE, id, &[]));
-        }
-        self.record_finish(st, id, exit, reason);
-        self.save(st);
-        self.changed.notify_waiters();
-    }
-
-    pub(crate) fn record_finish(&self, st: &mut State, id: u32, exit: Exit, reason: &str) {
-        if !st.reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
-            return;
-        }
-        let reason = if st.killing.remove(&id) {
-            "killed"
-        } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
-            "signaled"
-        } else if reason == "exited" && st.reg.terminals[&id].keep && st.reg.terminals[&id].recovering {
-            "recovered"
-        } else {
-            reason
-        };
-        if let Some(t) = st.reg.terminals.get_mut(&id) {
-            t.first_task_turn = None;
-            let change = crate::status::reset(t);
-            self.status_changed(st, id, change);
-        }
-        st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
-        let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
-        let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
-        let pending = st.reg.terminals[&id].is_live();
-        self.emit(st, if pending { "lost" } else { "finished" }, id, end.clone());
-        if pending {
-            let t = st.reg.terminals.get_mut(&id).expect("lost");
-            t.news += 1;
-            t.told_parent = false;
-        } else {
-            self.news(st, id);
-            let _ = self.jobs.send(crate::notes::Job::Orphaned(id));
-            crate::remote::orphaned_afar(self, st, id); // before `--rm` forgets where it reached
-        }
-        if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
-            relay.flush(screen);
-        }
-        self.queue_resize_paints(st, id, None);
-        for v in st.viewers.remove(&id).unwrap_or_default() {
-            v.conn.with(|out| out.finish(v.channel, end.to_string().as_bytes()));
-        }
-        st.relays.remove(&id);
-        if let Some(snapshot) = st.screens.remove(&id).and_then(|s| s.snapshot())
-            && let Err(e) = write_atomic(&self.snapshot_path(id), &snapshot)
-        {
-            let _ = writeln!(io::stderr(), "core: cannot save screen of {}: {e}", crate::terminals::address(id));
-        }
-        // `--rm`: gone now, unless its parent is waiting for the exit code.
-        let rm = st.reg.terminals.get(&id).is_some_and(|t| {
-            !t.is_live() && t.rm && !t.parent.as_ref().is_some_and(|p| st.waiting.contains_key(&(p.clone(), id)))
-        });
-        if rm {
-            self.remove(st, id);
-        }
-        self.prune(st);
-    }
-
-    /// Forgets finished terminals past their retention. Runs when one finishes,
-    /// at startup and on every list, so a quiet core keeps nothing too long.
-    pub fn prune(&self, st: &mut State) {
-        for gone in st.reg.expired(now_ms()) {
-            self.remove(st, gone);
         }
     }
 

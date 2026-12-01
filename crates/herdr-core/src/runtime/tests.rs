@@ -1,6 +1,99 @@
 use super::*;
 use serde_json::{Value, json};
 
+#[tokio::test]
+async fn waking_is_announced_before_waiting_for_a_holder() {
+    use crate::events::{Filter, Sink};
+    use std::sync::atomic::AtomicBool;
+
+    let (core, root) = test_core();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() },
+                now_ms(),
+            )
+            .unwrap();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.state = "asleep".into();
+        t.recover = Some(vec!["sh".into()]);
+        core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
+        id
+    };
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let holder = std::thread::spawn({
+        let core = core.clone();
+        move || {
+            let _held = core.holder_start.lock().unwrap();
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }
+    });
+    ready_rx.recv().unwrap();
+    let wake = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_terminal(id).await }
+    });
+    tokio::task::yield_now().await;
+    let state = core.lock().reg.terminals[&id].state.clone();
+    let event = rx.try_recv().ok().map(|line| serde_json::from_str::<Value>(&line).unwrap());
+    core.lock().stopping = true;
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    let _ = wake.await;
+    drop(core);
+    remove_root(root);
+    assert_eq!(state, "waking");
+    assert_eq!(event.unwrap()["params"]["type"], "waking");
+}
+
+#[tokio::test]
+async fn wake_returns_the_spawn_acknowledgement_even_if_exit_is_already_recorded() {
+    let (core, root) = test_core();
+    let (writer, frames) = mpsc::channel();
+    let (bye, _) = mpsc::channel();
+    let id = {
+        let mut st = core.lock();
+        let id = st
+            .reg
+            .create(
+                crate::terminals::NewTerminal { argv: vec!["sh".into()], keep: true, ..Default::default() },
+                now_ms(),
+            )
+            .unwrap();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.state = "asleep".into();
+        t.recover = Some(vec!["sh".into()]);
+        st.screens.insert(id, Screen::new(80, 24, 1 << 20));
+        st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
+        id
+    };
+    let wake = tokio::spawn({
+        let core = core.clone();
+        async move { core.wake_terminal(id).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while frames.try_recv().is_err() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("wake sends spawn");
+    {
+        let mut st = core.lock();
+        core.spawn_result(&mut st, "fake", id, Ok(42));
+        core.finish(&mut st, id, Exit { code: Some(0), signal: None });
+    }
+    let result = wake.await.unwrap();
+    drop(core);
+    remove_root(root);
+    assert_eq!(result.unwrap().state, "live");
+}
+
 #[tokio::test(start_paused = true)]
 async fn expiring_an_ended_terminals_image_wait_does_not_recreate_its_gate() {
     let (core, root) = test_core();
@@ -32,7 +125,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &viewer,
             id,
@@ -152,7 +245,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
         id
     };
     let viewer = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &viewer,
             id,
@@ -243,7 +336,7 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
         id
     };
     let person = Arc::new(crate::wire::Conn::default());
-    let channel = core
+    let (channel, _) = core
         .attach(
             &person,
             id,

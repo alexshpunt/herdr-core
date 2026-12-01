@@ -38,6 +38,25 @@ if ($request.method -ne 'hello') { exit 2 }
     assert!(line.starts_with("sh -c 'p=$(command -v herdr-core)") && line.ends_with("exec \"$p\" connect'"), "{line}");
 }
 
+#[test]
+fn sleeping_terminal_retains_its_screen_and_wakes_in_place() {
+    let s = Session::new();
+    let t = s.bg(&["--keep", "powershell.exe", "-NoProfile", "-Command", "Write-Output before-sleep; Start-Sleep 100"]);
+    s.json(&["keep", &t, "--", "powershell.exe", "-NoProfile", "-Command", "Write-Output after-wake; Start-Sleep 100"]);
+    s.shows(&t, "before-sleep");
+    let asleep = s.json(&["sleep", &t]);
+    assert_eq!(asleep["state"], "asleep");
+    assert!(asleep["slept_at"].is_number());
+    assert!(s.read(&t).contains("before-sleep"));
+    s.json(&["server", "restart"]);
+    assert_eq!(s.json(&["get", &t])["state"], "asleep");
+    assert!(s.read(&t).contains("before-sleep"));
+    let awake = s.json(&["wake", &t]);
+    assert_eq!(awake["state"], "live");
+    assert_eq!(awake["address"], t);
+    s.shows(&t, "after-wake");
+}
+
 static LIVE: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
 struct Session {
