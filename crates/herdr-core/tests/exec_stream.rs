@@ -227,6 +227,9 @@ impl Session {
         let rohan = Session::new();
         self.env.push(("HC_STREAM_HELPER", "via".into()));
         self.env.push(("HC_STREAM_VIA", format!("{}|{}", rohan.name, rohan.root.display())));
+        // Start explicitly: an implicit start uses the login environment, which lacks the fake transport's settings.
+        let started = self.out(&["server", "start"]);
+        assert!(started["error"].is_null(), "{started}");
         let via = format!("\"{}\"", std::env::current_exe().unwrap().display());
         let added = self.out(&["machine", "add", "--via", &via, "--name", "rohan"]);
         assert!(added["error"].is_null(), "{added}");

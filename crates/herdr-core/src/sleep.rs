@@ -119,6 +119,9 @@ impl Core {
         }
         let at = now_ms();
         let t = st.reg.terminals.get_mut(&id).expect("sleeping terminal");
+        if let Some(resume) = t.resume.take() {
+            crate::resume::remove_launch(&self.paths.state, resume.launch.as_deref());
+        }
         if let Some(f) = &t.foreground {
             t.last_cwd = Some(f.cwd.clone());
         }
@@ -159,6 +162,7 @@ impl Core {
             t.holder = None;
             t.pid = None;
             t.wake_error = Some(error.message.clone());
+            t.resume = None;
             self.emit(&mut st, "wake_failed", id, json!({"reason": error.message}));
             self.save(&st);
             self.changed.notify_waiters();
@@ -252,7 +256,8 @@ impl Core {
                 .cloned()
                 .unwrap_or_else(|| t.cwd.clone());
             let env = crate::api::child_env(base, t.restart_env.clone());
-            let (env, scope) = crate::api::terminal_env(self, id, &cwd, env);
+            let resume = crate::resume::Resume::new(&self.paths.state);
+            let (env, scope) = crate::api::terminal_env(self, id, &cwd, env, resume.as_ref());
             let argv = t
                 .recover
                 .clone()
@@ -271,6 +276,7 @@ impl Core {
             let t = st.reg.terminals.get_mut(&id).expect("waking terminal");
             t.holder = Some(holder);
             t.scope = Some(scope);
+            t.resume = resume;
             self.save(&st);
             spawn
         };
