@@ -35,6 +35,9 @@ impl Core {
             reason
         };
         if let Some(t) = st.reg.terminals.get_mut(&id) {
+            if let Some(resume) = &mut t.resume {
+                crate::resume::remove_launch(&self.paths.state, resume.launch.take().as_deref());
+            }
             t.first_task_turn = None;
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);

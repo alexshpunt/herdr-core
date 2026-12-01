@@ -1,4 +1,4 @@
-//! Lost kept records stay live without a holder until a replacement shell starts.
+//! Lost kept terminals stay live without a holder until recovery starts.
 use crate::holder_proto as proto;
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{KEEP_RETRY_MS, Terminal};
@@ -30,10 +30,14 @@ impl Terminal {
 const RESTORED: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; this is a new shell --\x1b[0m\r\n";
 /// The same, when the terminal's recovery command runs instead of the shell.
 const RESUMED: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; its recovery command runs below --\x1b[0m\r\n";
+const RESUMING: &[u8] = b"\x1b[0m\r\n\x1b[2m-- the program above ended; starting it again --\x1b[0m\r\n";
 
 impl Core {
     pub(crate) fn spawn_failed(&self, st: &mut crate::runtime::State, id: u32) {
         let t = st.reg.terminals.get_mut(&id).expect("failed spawn");
+        if let Some(resume) = t.resume.take() {
+            crate::resume::remove_launch(&self.paths.state, resume.launch.as_deref());
+        }
         t.holder = None;
         t.pid = None;
         if st.killing.contains(&id) || !t.keep || t.reason.as_deref().is_none_or(|r| r == "spawn_pending") {
@@ -95,6 +99,7 @@ impl Core {
             let instance = holder.instance.clone();
             let t = st.reg.terminals.get_mut(&id).expect("pending");
             let env = crate::api::child_env(base_env.clone(), t.restart_env.clone());
+            t.identity = crate::api::terminal_identity(&env);
             let cwd = t
                 .last_cwd
                 .as_ref()
@@ -104,13 +109,31 @@ impl Core {
                 .unwrap_or_else(|| {
                     env.get("HOME").or_else(|| env.get("USERPROFILE")).cloned().unwrap_or_else(|| "/".into())
                 });
-            let (env, scope) = crate::api::terminal_env(&self, id, &cwd, env);
+            // An explicit recovery command takes precedence over an OSC 7577 report.
+            let recover = t.recover.take().filter(|argv| !argv.is_empty());
+            let recovering = recover.is_some();
+            let mut resume = crate::resume::Resume::new(&self.paths.state);
+            let attempt = t
+                .resume
+                .take()
+                .filter(|_| !recovering && t.reason.as_deref() != Some("recovered") && resume.is_some())
+                .and_then(|old| old.prepare(&self.paths.state, id, &shell, &cwd));
+            let (launch, argv, cwd) = match attempt {
+                Some((file, argv, cwd)) => (Some(file), argv, cwd),
+                None => (None, recover.unwrap_or_else(|| shell.clone()), cwd),
+            };
+            let resuming = launch.is_some();
+            let (env, scope) = crate::api::terminal_env(&self, id, &cwd, env, resume.as_ref());
+            if let Some(resume) = &mut resume {
+                resume.rearmed = resuming;
+                resume.launch = launch;
+            }
+            t.resume = resume;
             t.scope = Some(scope);
             t.holder = Some(instance);
-            // A recovery command runs once; whatever ends it, the shell follows.
-            let recover = t.recover.take().filter(|argv| !argv.is_empty());
-            t.recovering = recover.is_some();
-            t.argv = recover.unwrap_or_else(|| shell.clone());
+            t.recovering = recovering;
+            // The upstream helper argv names a private launch file, not the public command.
+            t.argv = if recovering { argv.clone() } else { shell.clone() };
             t.cwd = cwd.clone();
             t.template = None;
             t.reported = false;
@@ -122,9 +145,8 @@ impl Core {
             t.submit = None;
             t.stop = None;
             t.paste_gap_ms = None;
-            let spawn = proto::Spawn { argv: t.argv.clone(), env, cwd, cols: t.cols, rows: t.rows };
+            let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
             let identity = t.identity.clone();
-            let recovering = t.recovering;
             if !restore_screen {
                 let _ = std::fs::remove_file(self.snapshot_path(id));
             }
@@ -133,7 +155,14 @@ impl Core {
                 let mut screen = ghostty_vt::Terminal::new(spawn.cols, spawn.rows, self.history_bytes());
                 if restore_screen && let Some(old) = self.take_saved_screen(id) {
                     screen.write(&old.replay());
-                    screen.write(if recovering { RESUMED } else { RESTORED });
+                    let divider = if recovering {
+                        RESUMED
+                    } else if resuming {
+                        RESUMING
+                    } else {
+                        RESTORED
+                    };
+                    screen.write(divider);
                     // ConPTY paints a new console from the top left: move what was there into history.
                     if cfg!(windows) {
                         screen.write(&b"\n".repeat(spawn.rows as usize));
