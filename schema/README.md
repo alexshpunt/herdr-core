@@ -167,7 +167,12 @@ Each event's `data`, and how to apply it to a snapshot:
 | `created` | the whole `Terminal` record | add it |
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
-| `keep` | `{keep}` | set `keep` |
+| `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null |
+| `slept` | `{at}` | set `state: "asleep"` and `slept_at: at`, clear `pid` and `reason`, and drop `foreground` |
+| `waking` | `{}` | set `state: "waking"` and clear `wake_error` |
+| `woke` | `{pid}` (older cores omit `pid`) | set `state: "live"` and `pid` (null if omitted), clear `reason` and `wake_error`, and reattach |
+| `wake_failed` | `{reason}` | set `state: "asleep"` and `wake_error: reason`, and clear `pid` |
+| `sleep_options` | `{sleep_after, effective_sleep_after, sleep_after_source, hold}` | set all four; also sent when the machine default changes the terminal's effective timeout |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
 | `status` | `{status, records, reported, status_ms}`: the root status (null when cleared), every record by key, whether it ever reported, and when the root state last changed (epoch ms, or null) | replace all fields present, keeping the last known timestamp for older peers that omit it |
