@@ -444,12 +444,9 @@ fn a_failed_registry_write_does_not_hide_command_results() {
     let pid = get(&s, &terminal)["pid"].as_i64().unwrap();
     let core = status(&s)["pid"].as_i64().unwrap();
     // The final rename fails even when tests run as root.
-    let snapshot = s.root.join("state/herdr-core/test/terminals.json");
-    let block_save = || {
-        std::fs::remove_file(&snapshot).unwrap();
-        std::fs::create_dir(&snapshot).unwrap();
-    };
-    block_save();
+    let state = s.root.join("state/herdr-core/test");
+    let labels = state.join("labels/1.json");
+    std::fs::create_dir_all(&labels).unwrap();
     let (_, label) = s.err(&["--json", "label", &terminal, "disk=failed"]);
     assert_eq!(label["error"]["kind"], "unavailable", "{label}");
     assert_eq!(get(&s, &terminal)["labels"]["disk"], "failed");
@@ -459,13 +456,17 @@ fn a_failed_registry_write_does_not_hide_command_results() {
     assert_eq!(s.json(&["interrupt", &terminal, "--timeout", "0.1"])["outcome"], "unknown");
     wait_text(&s, &terminal, "written while saves fail");
 
-    std::fs::remove_dir(&snapshot).unwrap();
+    std::fs::remove_dir(&labels).unwrap();
     assert_eq!(s.json(&["label", &terminal, "disk=restored"])["labels"]["disk"], "restored");
     assert_eq!(get(&s, &terminal)["labels"]["disk"], "restored");
-    block_save();
+
+    let snapshot = state.join("terminals.json");
+    std::fs::remove_file(&snapshot).unwrap();
+    std::fs::create_dir(&snapshot).unwrap();
     assert_eq!(s.json(&["server", "stop"])["stopped"], true);
     assert!(!pid_alive(pid), "stop left the program running");
     wait_until("core stops after a failed disk write", || !pid_alive(core));
+    std::fs::remove_dir(snapshot).unwrap();
 }
 
 #[test]
@@ -807,10 +808,17 @@ fn title_changes_are_saved_shortly_after_not_right_away() {
     let s = Session::new();
     let t = run(&s, &["sh", "-c", "for i in 1 2 3 4 5 6 7 8 9; do printf '\\033]2;spin %s\\007' $i; done; sleep 100"]);
     wait_until("last title", || get(&s, &t)["title"] == "spin 9");
+    let registry = s.root.join("state/herdr-core/test/terminals.json");
+    let snapshot = std::fs::read(&registry).unwrap();
+    let facts = registry.with_file_name("facts").join("1.json");
     let saved = || {
-        let file = std::fs::read(s.root.join("state/herdr-core/test/terminals.json")).unwrap();
-        serde_json::from_slice::<Value>(&file).unwrap()["terminals"]["1"]["title"].clone()
+        std::fs::read(&facts)
+            .ok()
+            .map_or(Value::Null, |file| serde_json::from_slice::<Value>(&file).unwrap()["facts"]["title"].clone())
     };
-    assert_eq!(saved(), "", "saved on a title change");
+    if !slow_runner() {
+        assert_ne!(saved(), "spin 9", "saved immediately on a title change");
+    }
     wait_until("title saved", || saved() == "spin 9");
+    assert!(std::fs::read(registry).unwrap() == snapshot);
 }

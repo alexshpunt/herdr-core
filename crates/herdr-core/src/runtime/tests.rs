@@ -445,6 +445,55 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
     assert_eq!(left, (0, 0), "(event subscriptions, output watchers) left behind");
 }
 
+#[tokio::test(start_paused = true)]
+async fn deferred_facts_keep_the_first_deadline_and_flush_only_the_remaining_terminals() {
+    let (core, root) = test_core();
+    let (a, b) = {
+        let mut st = core.lock();
+        let new = || crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() };
+        let ids = (st.reg.create(new(), now_ms()).unwrap(), st.reg.create(new(), now_ms()).unwrap());
+        core.save(&st);
+        ids
+    };
+    core.registry_writer.flush().await.unwrap();
+    let state = root.join("state");
+    let snapshot = std::fs::read(state.join("terminals.json")).unwrap();
+    let fact_path = |id| state.join("facts").join(format!("{id}.json"));
+    let title = |id| {
+        let saved: serde_json::Value = read_state(&fact_path(id)).unwrap();
+        saved["facts"]["title"].clone()
+    };
+
+    let at = tokio::time::Instant::now();
+    {
+        let mut st = core.lock();
+        st.reg.terminals.get_mut(&a).unwrap().title = "first".into();
+        core.save_soon(a);
+    }
+    let deadline = at + SAVE_SOON;
+    assert_eq!(core.submit_due_facts(), Some(deadline));
+    tokio::time::advance(SAVE_SOON / 2).await;
+    {
+        let mut st = core.lock();
+        st.reg.terminals.get_mut(&a).unwrap().title = "immediate".into();
+        st.reg.terminals.get_mut(&b).unwrap().title = "deferred".into();
+        core.save_soon(b);
+        core.save_facts(&st, [a]);
+    }
+    core.registry_writer.flush().await.unwrap();
+    assert_eq!(title(a), "immediate");
+    assert!(!fact_path(b).exists());
+    assert_eq!(core.submit_due_facts(), Some(deadline));
+    tokio::time::advance(SAVE_SOON / 2).await;
+    assert!(core.submit_due_facts().is_none());
+    core.registry_writer.flush().await.unwrap();
+    assert_eq!(title(b), "deferred");
+    assert_eq!(std::fs::read(state.join("terminals.json")).unwrap(), snapshot);
+
+    drop(core);
+    remove_root(&root);
+}
+
 fn test_core() -> (Arc<Core>, PathBuf) {
     let root = std::env::temp_dir().join(format!("hc-persistence-{}", platform::random_hex()));
     let paths = Paths {

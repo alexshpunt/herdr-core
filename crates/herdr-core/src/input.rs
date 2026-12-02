@@ -457,7 +457,7 @@ impl Core {
                             t.first_task_turn = Some(t.turn);
                         }
                         st.link(id).expect("delivery link").input(id, &bytes);
-                        self.save(&st);
+                        self.save_facts(&st, [id]);
                         self.changed.notify_waiters();
                     }
                 }

@@ -198,7 +198,7 @@ impl Core {
                 }
                 t.foreground = now.clone();
                 if change.is_some() || foreground_changed {
-                    self.save_soon();
+                    self.save_soon(id);
                 }
                 if let Some(change) = change {
                     self.status_changed(&mut st, id, change);
