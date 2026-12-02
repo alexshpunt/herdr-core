@@ -197,6 +197,40 @@ fn alive(pid: u64) -> bool {
 }
 
 #[test]
+fn document_deletion_replaces_the_checkpoint_and_preserves_the_version_floor() {
+    let s = Session::new();
+    let state = s.root.join("state/herdr-core").join(&s.name);
+    let (run, prefix) = herdr_core::platform::endpoints(&state);
+    let socket = run.join(format!("{prefix}{}.sock", s.name));
+    let call = |method, params| {
+        let stream = herdr_core::platform::connect(&socket).unwrap();
+        herdr_core::client::call(&stream, method, params)
+    };
+    let set = |version| call("doc.set", json!({"name": "app", "value": null, "version": version}));
+    let delete = |version| call("doc.delete", json!({"name": "app", "version": version}));
+    s.json(&["server", "start"]);
+    assert_eq!(set(0).unwrap(), json!({"version": 1}));
+    s.json(&["server", "stop"]);
+
+    s.json(&["server", "start"]);
+    assert_eq!(delete(1).unwrap(), json!({"removed": "app"}));
+    assert_eq!(call("doc.list", json!({"prefix": ""})).unwrap(), json!({"docs": []}));
+    assert!(!state.join("docs/doc-app.json").exists());
+    let checkpoint: Value = serde_json::from_slice(&std::fs::read(state.join("docs.json")).unwrap()).unwrap();
+    assert_eq!(checkpoint, json!({}));
+
+    assert_eq!(delete(0).unwrap_err().kind, "conflict");
+    assert_eq!(set(0).unwrap(), json!({"version": 2}));
+    assert_eq!(delete(2).unwrap(), json!({"removed": "app"}));
+    s.json(&["server", "stop"]);
+
+    s.json(&["server", "start"]);
+    assert_eq!(call("doc.get", json!({"name": "app"})).unwrap(), json!({"value": null, "version": 0}));
+    assert_eq!(set(0).unwrap(), json!({"version": 3}));
+    assert_eq!(set(2).unwrap_err().kind, "conflict");
+}
+
+#[test]
 fn sessions_select_distinct_pipes_even_with_the_same_state_home() {
     let a = Session::new();
     let b = Session::new();

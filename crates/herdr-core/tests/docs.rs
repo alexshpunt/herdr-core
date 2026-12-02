@@ -113,6 +113,92 @@ fn a_failed_document_checkpoint_does_not_prevent_stop_or_lose_the_document() {
 }
 
 #[test]
+fn deletion_forgets_the_name_but_never_reuses_its_old_version() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let mut c = s.connect();
+    c.call(1, "doc.set", json!({"name": "app", "value": "first", "version": 0}));
+    let old = c.call(2, "doc.set", json!({"name": "app", "value": "second", "version": 1}))["result"]["version"]
+        .as_u64()
+        .unwrap();
+
+    // Put app in both the per-name store and the legacy rollback checkpoint.
+    s.json(&["server", "stop"]);
+    let state = s.root.join("state/herdr-core/test");
+    let checkpoint =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(state.join("docs.json")).unwrap()).unwrap();
+    assert_eq!(checkpoint()["app"]["version"], old);
+    let path = state.join("docs/doc-app.json");
+    assert!(path.is_file());
+
+    let server = s.json(&["server", "start"]);
+    let blocked = state.join("docs-floor.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    let mut c = s.connect();
+    assert_eq!(
+        c.call(3, "doc.delete", json!({"name": "app", "version": old - 1}))["error"]["data"]["kind"],
+        "conflict"
+    );
+    assert!(path.is_file());
+    assert_eq!(checkpoint()["app"]["version"], old);
+    assert_eq!(c.call(4, "doc.delete", json!({"name": "app", "version": old}))["error"]["data"]["kind"], "internal");
+    assert!(path.is_file());
+    assert_eq!(checkpoint()["app"]["version"], old);
+    std::fs::remove_dir(blocked).unwrap();
+    assert_eq!(c.call(4, "doc.delete", json!({"name": "app", "version": old}))["result"], json!({"removed": "app"}));
+    assert_eq!(std::fs::read_dir(state.join("docs")).unwrap().count(), 0, "no per-name tombstones");
+    assert!(!path.exists());
+    assert!(checkpoint().get("app").is_none());
+    assert_eq!(c.call(5, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 0}));
+    let stale = json!({"name": "app", "value": "stale", "version": old});
+    assert_eq!(c.call(6, "doc.set", stale.clone())["error"]["data"]["kind"], "conflict");
+    assert_eq!(c.call(7, "doc.delete", json!({"name": "app", "version": old}))["error"]["data"]["kind"], "conflict");
+
+    // A crash cannot rely on the clean-stop checkpoint to finish the deletion.
+    let pid = server["pid"].as_i64().unwrap() as libc::pid_t;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    wait_until("core socket closed after kill", || !s.connect_ok());
+    s.json(&["server", "start"]);
+    let mut c = s.connect();
+    assert_eq!(c.call(8, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 0}));
+    let created = c.call(9, "doc.set", json!({"name": "app", "value": "new", "version": 0}));
+    assert!(created["result"]["version"].as_u64().unwrap() > old, "{created}");
+    assert_eq!(c.call(10, "doc.set", stale)["error"]["data"]["kind"], "conflict");
+}
+
+#[test]
+fn listing_a_prefix_includes_legacy_and_null_documents_until_they_are_deleted() {
+    let s = Session::new();
+    let state = s.root.join("state/herdr-core/test");
+    std::fs::create_dir_all(&state).unwrap();
+    let file = state.join("docs.json");
+    let other = json!({"value": "keep", "version": 6});
+    std::fs::write(&file, json!({"a.legacy": {"value": true, "version": 9}, "other": other}).to_string()).unwrap();
+
+    s.json(&["server", "start"]);
+    let mut c = s.connect();
+    let version = c.call(1, "doc.set", json!({"name": "a.new", "value": null, "version": 0}))["result"]["version"]
+        .as_u64()
+        .unwrap();
+    let prefix = json!({"prefix": "a."});
+    assert_eq!(
+        c.call(2, "doc.list", prefix.clone())["result"],
+        json!({"docs": [{"name": "a.legacy", "version": 9}, {"name": "a.new", "version": version}]})
+    );
+    assert_eq!(c.call(3, "doc.list", json!({"prefix": "none."}))["result"], json!({"docs": []}));
+    assert_eq!(
+        c.call(4, "doc.delete", json!({"name": "a.legacy", "version": 9}))["result"],
+        json!({"removed": "a.legacy"})
+    );
+    assert_eq!(c.call(5, "doc.list", prefix)["result"], json!({"docs": [{"name": "a.new", "version": version}]}));
+    assert_eq!(c.call(6, "doc.get", json!({"name": "other"}))["result"], other);
+    // Deleting a legacy-only record updates the rollback file, without
+    // checkpointing an unrelated new record ahead of schedule.
+    let legacy: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert_eq!(legacy, json!({"other": other}));
+}
+
+#[test]
 fn corrupt_documents_are_quarantined_without_stopping_the_core() {
     let s = Session::new();
     let state = s.root.join("state/herdr-core/test");
@@ -227,4 +313,15 @@ fn documents_work_through_another_core_without_rewriting_json() {
     assert_eq!(event["params"]["data"], json!({"name": "app", "version": 1}));
     assert_eq!(event["params"]["machine"], "desktop");
     assert_eq!(c.call(3, "doc.get", json!({"name": "app"}))["result"]["version"], 0);
+    assert_eq!(
+        c.call(4, "doc.list", json!({"on": "desktop", "prefix": ""}))["result"],
+        json!({"docs": [{"name": "app", "version": 1}]})
+    );
+    assert_eq!(
+        c.call(5, "doc.delete", json!({"on": "desktop", "name": "app", "version": 1}))["result"],
+        json!({"removed": "app"})
+    );
+    let event = next_event(&mut events, |m| m["params"]["type"] == "doc");
+    assert_eq!(event["params"]["data"], json!({"name": "app", "version": 0}));
+    assert_eq!(event["params"]["machine"], "desktop");
 }

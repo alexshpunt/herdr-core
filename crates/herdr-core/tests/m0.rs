@@ -146,7 +146,7 @@ fn plain_mode_speaks_json_rpc_lines() {
         discover["result"]["methods"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap()).collect();
     let hello_methods: Vec<&str> = result["methods"].as_array().unwrap().iter().map(|m| m.as_str().unwrap()).collect();
     assert_eq!(discovered, hello_methods);
-    for name in ["hello", "server.status", "server.stop", "rpc.discover"] {
+    for name in ["hello", "server.status", "server.stop", "doc.delete", "doc.list", "rpc.discover"] {
         assert!(discovered.contains(&name), "{name} missing");
     }
     for m in discover["result"]["methods"].as_array().unwrap() {
