@@ -50,3 +50,51 @@ pub(super) async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, m
         line.send_json(&reply);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::CoreInfo;
+    use crate::paths::Paths;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn routed_callback_is_counted_under_its_machine_even_when_denied() {
+        let root = crate::test_tmp().join(format!("hc-rpc-callback-{}", crate::platform::random_hex()));
+        let paths = Paths {
+            socket: root.join("core.sock"),
+            holder_socket: root.join("holder.sock"),
+            config: root.join("config.toml"),
+            state: root.clone(),
+        };
+        paths.create_dirs().unwrap();
+        let core = Core::start(paths, CoreInfo { id: "local".into(), name: "local".into() }).unwrap();
+        let machine: Machine = serde_json::from_value(json!({
+            "name": "build-box", "target": "other", "host": "other", "id": "away", "version": "test"
+        }))
+        .unwrap();
+        let (frames, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let line = Line::new(frames, &json!({}));
+        let message = json!({
+            "jsonrpc": "2.0", "id": 2, "method": "terminal.get", "params": {"terminal": "t1", "caller": "not-the-route"}
+        });
+        let bytes = message.to_string().len();
+
+        core.rpc_stats.snapshot(rpc_stats::StatsParams { enable: Some(true), reset: false });
+        from_machine(core.clone(), machine, line, message, bytes).await;
+        let reply = rx.try_recv().unwrap();
+        let payload = &reply[crate::wire::HEADER..];
+        let error: Value = serde_json::from_slice(payload).unwrap();
+        assert_eq!(error["error"]["data"]["kind"], "denied");
+        let snapshot = serde_json::to_value(core.rpc_stats.snapshot(rpc_stats::StatsParams::default())).unwrap();
+        let row = &snapshot["methods"][0];
+        assert_eq!(row["method"], "terminal.get");
+        assert_eq!(row["calls"], 1);
+        assert_eq!(row["request_bytes"], bytes);
+        assert_eq!(row["reply_bytes"], payload.len());
+        assert_eq!(row["callers"][0]["caller"], "route:build-box");
+
+        drop(core);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
