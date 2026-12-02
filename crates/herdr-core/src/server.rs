@@ -110,13 +110,16 @@ pub fn serve() -> io::Result<()> {
     })
 }
 
-/// Finish queued registry work before the runtime cancels its tasks (which still own Core).
+/// Finish persistence before the runtime cancels its tasks (which still own Core).
 pub(crate) async fn finish(core: &Core) -> io::Result<()> {
     if core.restart.load(std::sync::atomic::Ordering::SeqCst) {
         core.handover().await?;
     }
     if let Err(e) = core.flush_saved().await {
         let _ = writeln!(io::stderr(), "core: final registry flush failed: {}", e.message);
+    }
+    if let Err(e) = core.checkpoint_docs() {
+        let _ = writeln!(io::stderr(), "core: cannot checkpoint documents for rollback: {e}");
     }
     Ok(())
 }
@@ -133,7 +136,7 @@ struct Identity {
 /// What a copy of another machine's disk must not bring along: that
 /// machine's terminals, screens, files, execs and the cores that dialed it.
 /// Kept: the machines it reaches and the clients' docs (settings, not life).
-const CLONE_FORGETS: &[&str] = &["terminals.json", "peers.json", "screens", "files", "execs"];
+const CLONE_FORGETS: &[&str] = &["terminals.json", "labels", "peers.json", "screens", "files", "execs"];
 
 /// Permanent core identity: created on first start, kept until state is
 /// wiped, or until the disk turns up under another machine id (a snapshot,

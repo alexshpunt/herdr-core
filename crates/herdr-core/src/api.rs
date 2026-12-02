@@ -511,18 +511,21 @@ async fn terminal_sleep_options(core: Ctx<'_>, p: SleepOptionsParams) -> Result<
 }
 
 async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
-    let id = resolve(core, &p.terminal)?;
-    {
+    let local = crate::addr::local(&p.terminal, &core.info.id, &core.info.name)?;
+    let result = {
         let mut st = core.lock();
-        let was = st.reg.terminals.get(&id).cloned();
-        st.reg.label(id, &labels(&p.labels))?;
-        core.save(&st);
-        let labels = serde_json::to_value(&st.reg.terminals[&id].labels).unwrap_or_default();
-        core.emit_from(&mut st, "labels", id, json!({"labels": labels}), was.as_ref());
-    }
-    let result = record(core, id).map(Public);
+        let id = st.reg.resolve(local)?;
+        let previous = st.reg.label(id, &labels(&p.labels))?;
+        let record = st.reg.terminals[&id].clone();
+        if let Some(previous) = previous {
+            core.save_labels(&st, id);
+            core.emit_from(&mut st, "labels", id, json!({"labels": record.labels}), Some(&previous));
+        }
+        record
+    };
+    // An identical request may have raced a change still waiting on disk.
     core.flush_saved().await?;
-    result
+    Ok(Public(result))
 }
 
 async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError> {

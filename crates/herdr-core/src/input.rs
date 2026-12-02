@@ -52,7 +52,7 @@ pub struct Gate {
     viewer: Option<(Weak<Conn>, u32)>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct SavedGate {
     last_human_ms: u64,
     #[serde(default)]

@@ -486,9 +486,8 @@ async fn label_and_kill_reply_with_the_record_observed_before_flushing() {
             tokio::pin!(request);
             assert!(tokio::time::timeout(Duration::from_millis(10), &mut request).await.is_err());
             core.lock().reg.terminals.get_mut(&id).unwrap().turn = 1;
-            // Label queued a second snapshot; kill reused the existing one.
+            // Both requests use the already queued snapshot.
             release.send(()).unwrap();
-            let _ = release.send(());
             request.await.unwrap()
         };
         let captured = reply["turn"].clone();
