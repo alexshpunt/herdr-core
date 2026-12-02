@@ -440,6 +440,10 @@ pub struct LabelParams {
     #[serde(with = "label_map")]
     #[schemars(with = "BTreeMap<String, String>")]
     pub labels: Vec<Label>,
+    /// False returns only the terminal address and whether labels changed.
+    #[arg(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub return_record: Option<bool>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

@@ -26,6 +26,8 @@ pub const FEATURES: &[&str] = &[
     "restart_environment",
     "put_chunks",
     "exec_stream",
+    "terminal_get_fields",
+    "terminal_label_return_record",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -34,6 +36,7 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 mod doc;
 mod put;
 mod run;
+mod terminal_replies;
 mod types;
 use doc::*;
 use put::*;
@@ -41,6 +44,7 @@ pub use put::{begin_read, forget_puts};
 mod waiting;
 use run::*;
 pub(crate) use run::{child_env, not_stopping, tail, terminal_env, terminal_identity};
+use terminal_replies::{GetParams, GetResult, LabelResult, terminal_get, terminal_label};
 pub use types::*;
 use waiting::*;
 
@@ -95,9 +99,9 @@ methods! { Ctx<'_>;
     "terminal.list" => terminal_list, ListParams => ListResult,
         "Live, asleep and waking terminals (finished too with `all`), optionally filtered by labels.",
         errors [];
-    "terminal.get" => terminal_get, TerminalParams => Public,
-        "One terminal's facts, including its state and effective sleep timeout.",
-        errors ["not_found", "machine_unknown"];
+    "terminal.get" => terminal_get, GetParams => GetResult,
+        "One terminal's facts, including its state and effective sleep timeout. With fields, return only those public fields present in the record.",
+        errors ["not_found", "machine_unknown", "invalid_params"];
     "terminal.process" => terminal_process, ProcessParams => ProcessResult,
         "Register a live process instance or check whether a registered process is in a terminal's foreground. A null result means observation was unavailable.",
         errors ["not_found", "machine_unknown", "invalid_params"];
@@ -115,8 +119,8 @@ methods! { Ctx<'_>;
         "Wake a sleeping terminal using its recovery command.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable", "spawn_failed"];
     "terminal.sleep_options" => terminal_sleep_options, SleepOptionsParams => Public,
         "Set the terminal sleep timeout override or hold; null resets and an absent field is unchanged.", errors ["not_found", "machine_unknown", "unavailable"];
-    "terminal.label" => terminal_label, LabelParams => Public,
-        "Set or remove labels (free-form `key=value`, never interpreted).",
+    "terminal.label" => terminal_label, LabelParams => LabelResult,
+        "Set or remove labels (free-form `key=value`, never interpreted). With return_record false, return only the address and whether labels changed.",
         errors ["not_found", "machine_unknown", "invalid_params", "unavailable"];
     "terminal.read" => terminal_read, ReadParams => ReadResult,
         "The screen plus `lines` of history as text, including a sleeping terminal's frozen screen.",
@@ -211,7 +215,11 @@ fn resolve(core: &Core, address: &str) -> Result<u32, RpcError> {
 }
 
 fn record(core: &Core, id: u32) -> Result<Terminal, RpcError> {
-    core.lock().reg.terminals.get(&id).cloned().ok_or_else(|| {
+    record_or_removed(&core.lock(), id).cloned()
+}
+
+fn record_or_removed(st: &crate::runtime::State, id: u32) -> Result<&Terminal, RpcError> {
+    st.reg.terminals.get(&id).ok_or_else(|| {
         RpcError::new("not_found", format!("{} was removed", crate::terminals::address(id)), "see `hc ls --all`")
     })
 }
@@ -388,14 +396,6 @@ async fn terminal_list(core: Ctx<'_>, p: ListParams) -> Result<ListResult, RpcEr
     Ok(ListResult { terminals, hidden_finished, machines, live, asleep, waking, finished })
 }
 
-async fn terminal_get(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
-    let id = resolve(core, &p.terminal)?;
-    core.saw(p.caller.as_deref(), id);
-    let result = record(core, id).map(Public);
-    core.flush_observed().await?;
-    result
-}
-
 async fn terminal_process(core: Ctx<'_>, p: ProcessParams) -> Result<ProcessResult, RpcError> {
     if p.pid <= 0 {
         return Err(RpcError::invalid_params("pid must be positive"));
@@ -522,24 +522,6 @@ async fn terminal_sleep_options(core: Ctx<'_>, p: SleepOptionsParams) -> Result<
     };
     core.flush_saved().await?;
     Ok(Public(record))
-}
-
-async fn terminal_label(core: Ctx<'_>, p: LabelParams) -> Result<Public, RpcError> {
-    let local = crate::addr::local(&p.terminal, &core.info.id, &core.info.name)?;
-    let result = {
-        let mut st = core.lock();
-        let id = st.reg.resolve(local)?;
-        let previous = st.reg.label(id, &labels(&p.labels))?;
-        let record = st.reg.terminals[&id].clone();
-        if let Some(previous) = previous {
-            core.save_labels(&st, id);
-            core.emit_from(&mut st, "labels", id, json!({"labels": record.labels}), Some(&previous));
-        }
-        record
-    };
-    // An identical request may have raced a change still waiting on disk.
-    core.flush_saved().await?;
-    Ok(Public(result))
 }
 
 async fn terminal_read(core: Ctx<'_>, p: ReadParams) -> Result<ReadResult, RpcError> {
