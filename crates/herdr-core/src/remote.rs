@@ -30,9 +30,11 @@ struct Stream {
 /// A pending reply, its stream sink and whether resize support is required.
 type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>);
 
+mod callback;
 mod put;
 mod run;
 mod viewers;
+use callback::{CALLS_BACK, from_machine};
 use run::forward_once;
 #[cfg(test)]
 use viewers::automatic_input;
@@ -106,7 +108,11 @@ impl Line {
     }
 
     fn message(&self, message: &Value) {
-        let _ = self.frames.send(wire::encode(0, wire::DATA, message.to_string().as_bytes()));
+        self.send_json(&message.to_string());
+    }
+
+    fn send_json(&self, message: &str) {
+        let _ = self.frames.send(wire::encode(0, wire::DATA, message.as_bytes()));
     }
 
     /// A call bounded by its deadline and the line's health.
@@ -422,10 +428,10 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     Some("$/cancelRequest") => sends.cancel(Some(&message["params"]["id"].to_string())),
                     Some(_) => {
                         let cancelled = sends.track(&message);
-                        drop(tokio::spawn(
-                            crate::server::SEND_CANCELLED
-                                .scope(cancelled, from_machine(core.clone(), m.clone(), line.clone(), message)),
-                        ));
+                        drop(tokio::spawn(crate::server::SEND_CANCELLED.scope(
+                            cancelled,
+                            from_machine(core.clone(), m.clone(), line.clone(), message, payload.len()),
+                        )));
                     }
                 }
             }
@@ -672,47 +678,6 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
     }
 }
 
-/// What a machine may ask of terminals here that are parents of its own.
-const CALLS_BACK: &[&str] = &["terminal.send", "terminal.get", "terminal.read", "terminal.wait"];
-
-/// A call or a note from a machine we dialed. It reaches only terminals here
-/// that started work there: adding a machine gives it no say over the rest.
-async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Value) {
-    let method = message["method"].as_str().unwrap_or_default();
-    let mut params = message["params"].clone();
-    let key = if method == "notes" { "parent" } else { "terminal" };
-    let parent = params[key].as_str().and_then(|t| {
-        let st = core.lock();
-        let id = st.reg.resolve(crate::addr::local(t, &core.info.id, &core.info.name).ok()?).ok()?;
-        st.reg.terminals.get(&id).filter(|t| t.afar.contains(&m.id)).map(|_| id)
-    });
-    if method == "notes" {
-        if let (Some(id), Some(text)) = (parent, params["text"].as_str()) {
-            core.lock().afar_notes.entry(id).or_default().push(text.into());
-            let _ = core.jobs.send(crate::notes::Job::Notes(id));
-        }
-        return;
-    }
-    let result = match parent.filter(|_| CALLS_BACK.contains(&method)) {
-        None => Err(RpcError::new(
-            "denied",
-            format!("{} may only reach the terminals here that started its own", m.name),
-            "",
-        )),
-        Some(id) => {
-            params["terminal"] = crate::terminals::address(id).into();
-            if let Some(caller) = params["caller"].as_str() {
-                params["caller"] = format!("{}/{caller}", m.name).into();
-            }
-            let call = crate::api::Call { core: &core, conn: None, plain: None };
-            crate::api::dispatch(&call, method, params).await
-        }
-    };
-    if let Some(id) = message.get("id") {
-        line.message(&crate::rpc::response(id.clone(), result));
-    }
-}
-
 /// A core that dialed in, as this core remembers it (kept across restarts).
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone)]
 pub struct Peer {
@@ -752,6 +717,7 @@ pub fn peer_joined(core: &Arc<Core>, conn: &Arc<Conn>, hello: &Value) {
         || st.peers.iter().any(|(other, p)| other != id && p.name == name);
     let peer = st.peers.entry(id.into()).or_default();
     peer.name = if taken { id.into() } else { name };
+    let _ = conn.peer_name.set(peer.name.clone());
     peer.calls_me = hello["calls_you"].as_str().unwrap_or(&core.info.name).into();
     for message in std::mem::take(&mut peer.outbox) {
         line.message(&message);

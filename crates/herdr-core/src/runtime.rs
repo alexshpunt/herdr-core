@@ -29,6 +29,7 @@ pub struct Core {
     pub login_session: Option<platform::LoginSession>,
     pub started: Instant,
     pub stop: Notify,
+    pub(crate) rpc_stats: crate::rpc_stats::Stats,
     /// Set by `server.restart`: on stop, hand over instead of ending programs.
     pub restart: std::sync::atomic::AtomicBool,
     pub paths: Paths,
@@ -244,6 +245,7 @@ impl Core {
             login_session: platform::login_session(),
             started: Instant::now(),
             stop: Notify::new(),
+            rpc_stats: Default::default(),
             restart: Default::default(),
             registry_writer: RegistryWriter::new(labels)?,
             paths,

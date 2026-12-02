@@ -29,6 +29,51 @@
         ],
         "type": "object"
       },
+      "CallerStats": {
+        "properties": {
+          "caller": {
+            "description": "Socket peer PID (pid:N), established peer or machine route (route:NAME), or unknown.",
+            "type": "string"
+          },
+          "calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "max_handling_ns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reply_bytes": {
+            "description": "JSON reply bytes produced, excluding the delimiter. No reply contributes zero.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "request_bytes": {
+            "description": "JSON payload bytes, excluding the line or frame delimiter.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_handling_ns": {
+            "description": "Elapsed handling time, including waits; not CPU time.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "caller",
+          "calls",
+          "request_bytes",
+          "reply_bytes",
+          "total_handling_ns",
+          "max_handling_ns"
+        ],
+        "type": "object"
+      },
       "Children": {
         "enum": [
           "any",
@@ -726,6 +771,72 @@
         ],
         "type": "object"
       },
+      "MethodStats": {
+        "properties": {
+          "callers": {
+            "description": "Up to 10 callers ranked by call count, with deterministic tie breaking.",
+            "items": {
+              "$ref": "#/components/schemas/CallerStats"
+            },
+            "type": "array"
+          },
+          "calls": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "doc_prefix": {
+            "description": "First dotted component for document RPCs; null when ungrouped or the prefix limit was reached.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_handling_ns": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "method": {
+            "type": "string"
+          },
+          "other_calls": {
+            "description": "Calls from identities outside the reported top callers.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reply_bytes": {
+            "description": "JSON reply bytes produced, excluding the delimiter. No reply contributes zero.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "request_bytes": {
+            "description": "JSON payload bytes, excluding the line or frame delimiter.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_handling_ns": {
+            "description": "Elapsed handling time, including waits; not CPU time.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "method",
+          "calls",
+          "request_bytes",
+          "reply_bytes",
+          "total_handling_ns",
+          "max_handling_ns",
+          "callers",
+          "other_calls"
+        ],
+        "type": "object"
+      },
       "ProcessResult": {
         "properties": {
           "in_front": {
@@ -1180,6 +1291,24 @@
         },
         "required": [
           "sleep_after"
+        ],
+        "type": "object"
+      },
+      "StatsResult": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "methods": {
+            "items": {
+              "$ref": "#/components/schemas/MethodStats"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "methods"
         ],
         "type": "object"
       },
@@ -1852,6 +1981,50 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/StatusResult"
+        }
+      }
+    },
+    {
+      "description": "Read or control in-memory RPC accounting. Counting is disabled by default; enabling from disabled starts an empty window, and disabling freezes it.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "server.stats",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Enable a fresh counting window, or disable counting and freeze the snapshot. Omit to keep the current mode.",
+          "name": "enable",
+          "required": false,
+          "schema": {
+            "description": "Enable a fresh counting window, or disable counting and freeze the snapshot. Omit to keep the current mode.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Clear the current counts without changing whether counting is enabled.",
+          "name": "reset",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Clear the current counts without changing whether counting is enabled.",
+            "type": "boolean"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/StatsResult"
         }
       }
     },

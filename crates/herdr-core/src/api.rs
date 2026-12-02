@@ -4,6 +4,7 @@
 
 use crate::holder_proto as proto;
 use crate::rpc::{RpcError, methods};
+use crate::rpc_stats::{StatsParams, StatsResult};
 use crate::runtime::{Core, now_ms};
 use crate::terminals::{NewTerminal, Public, Terminal};
 use crate::wait::{WaitResult, WaitSpec};
@@ -74,6 +75,9 @@ methods! { Ctx<'_>;
     "server.status" => server_status, Empty => StatusResult,
         "This core's identity, version, pid, uptime, holder and terminal counts.",
         errors [];
+    "server.stats" => server_stats, StatsParams => StatsResult,
+        "Read or control in-memory RPC accounting. Counting is disabled by default; enabling from disabled starts an empty window, and disabling freezes it.",
+        errors ["invalid_params"];
     "server.sleep_settings" => server_sleep_settings, SleepSettingsParams => SleepSettingsResult,
         "Read or change the machine sleep timeout in seconds; zero disables automatic sleep.", errors ["invalid_params", "config"];
     "server.stop" => server_stop, Empty => StopResult,
@@ -226,6 +230,10 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         keeps_running_after_logout,
         logout_linger_user,
     })
+}
+
+async fn server_stats(core: Ctx<'_>, params: StatsParams) -> Result<StatsResult, RpcError> {
+    Ok(core.rpc_stats.snapshot(params))
 }
 
 async fn server_status(core: Ctx<'_>, _: Empty) -> Result<StatusResult, RpcError> {
