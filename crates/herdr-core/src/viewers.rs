@@ -209,7 +209,7 @@ impl Core {
             && let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.win32_input != on)
         {
             t.win32_input = on;
-            self.save(st);
+            self.save_facts(st, [id]);
         }
         let recovered = recovered.map(|(at, paint)| {
             let mut paint = paint_state(st, id, paint);
@@ -254,7 +254,7 @@ impl Core {
         }
         if let Some(title) = title {
             st.reg.terminals.get_mut(&id).expect("live terminal").title = title.clone();
-            self.save_soon();
+            self.save_soon(id);
             self.emit(st, "title", id, serde_json::json!({"title": title}));
         }
     }
@@ -272,7 +272,7 @@ impl Core {
         }
         // Losing the holder too (a reboot) leaves no tail to replay: queue a new word,
         // and with it a turn or news, for immediate persistence. Messages and progress can wait.
-        if word_changed { self.save(st) } else { self.save_soon() }
+        if word_changed { self.save_facts(st, [id]) } else { self.save_soon(id) }
     }
 
     pub fn status_changed(&self, st: &mut State, id: u32, change: crate::status::Change) {
@@ -459,7 +459,7 @@ impl Core {
             v.conn.repaints.store(true, Ordering::SeqCst);
             v.conn.with(|out| out.resize(v.channel, &size));
         }
-        self.save_soon();
+        self.save_soon(id);
         self.emit(st, "size", id, serde_json::json!({"cols": cols, "rows": rows}));
     }
 

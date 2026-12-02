@@ -19,6 +19,8 @@ fn default_sleep_source() -> String {
     "machine".into()
 }
 
+// When a field is saved through `save_facts` or `save_soon`, include it in
+// `runtime::registry_store::TerminalFacts` so it survives without a full checkpoint.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Terminal {
     /// `t7`: this terminal forever on this core.
@@ -258,7 +260,7 @@ pub fn parse_id(local: &str) -> Option<u32> {
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Registry {
     pub next_id: u32,
-    /// The snapshot to which label overlays apply. Absent in older cores.
+    /// The snapshot to which terminal label and fact overrides apply. Absent in older cores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) label_checkpoint: Option<String>,
     /// The holder these terminals run under.
