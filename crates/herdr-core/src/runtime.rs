@@ -20,9 +20,10 @@ use tokio::sync::{Notify, oneshot};
 mod documents;
 mod finish;
 mod holder_log;
-mod label_store;
 mod persistence;
+mod registry_store;
 use persistence::RegistryWriter;
+use registry_store::{RegistryStore, TerminalFacts};
 
 pub struct Core {
     pub info: CoreInfo,
@@ -42,11 +43,17 @@ pub struct Core {
     pub(crate) sweeps: Arc<std::sync::atomic::AtomicUsize>,
     /// Holder startup and goodbye cannot cross, or a stop could leave a new holder behind.
     holder_start: Mutex<()>,
-    /// The registry changed in a way a crash may lose: `save_soon` writes it shortly.
-    dirty: std::sync::atomic::AtomicBool,
+    /// Accessed under the state lock, in the same order as registry submissions.
+    deferred_facts: Mutex<DeferredFacts>,
     save_due: Notify,
     pub(crate) image_due: Notify,
     registry_writer: RegistryWriter,
+}
+
+#[derive(Default)]
+struct DeferredFacts {
+    ids: HashSet<u32>,
+    deadline: Option<tokio::time::Instant>,
 }
 
 pub(crate) type WakeResult = Result<crate::terminals::Terminal, crate::rpc::RpcError>;
@@ -212,8 +219,8 @@ impl Core {
 
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
-        let labels = label_store::LabelStore::new(&paths.state, reg.label_checkpoint.clone());
-        labels.load(&mut reg)?;
+        let store = RegistryStore::new(&paths.state, reg.label_checkpoint.clone());
+        store.load(&mut reg)?;
         let sleep_after = crate::config::load(&paths.config)
             .unwrap_or_default()
             .sleep_after
@@ -245,7 +252,7 @@ impl Core {
             started: Instant::now(),
             stop: Notify::new(),
             restart: Default::default(),
-            registry_writer: RegistryWriter::new(labels)?,
+            registry_writer: RegistryWriter::new(store)?,
             paths,
             state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
             changed: Notify::new(),
@@ -253,7 +260,7 @@ impl Core {
             jobs_rx: Mutex::new(Some(jobs_rx)),
             sweeps: Default::default(),
             holder_start: Default::default(),
-            dirty: Default::default(),
+            deferred_facts: Default::default(),
             save_due: Notify::new(),
             image_due: Notify::new(),
         });
@@ -292,12 +299,31 @@ impl Core {
     }
 
     pub fn save(&self, st: &State) {
-        self.dirty.store(false, std::sync::atomic::Ordering::SeqCst);
+        *self.deferred_facts.lock().expect("deferred facts lock") = DeferredFacts::default();
         self.registry_writer.save(st.reg.clone());
     }
 
     pub(crate) fn save_labels(&self, st: &State, id: u32) {
         self.registry_writer.save_labels(id, st.reg.terminals[&id].labels.clone());
+    }
+
+    /// Called under the state lock, like a checkpoint, but only copies these terminals' facts.
+    pub(crate) fn save_facts(&self, st: &State, ids: impl IntoIterator<Item = u32>) {
+        let facts = {
+            let mut deferred = self.deferred_facts.lock().expect("deferred facts lock");
+            let facts = ids
+                .into_iter()
+                .filter_map(|id| {
+                    deferred.ids.remove(&id);
+                    st.reg.terminals.get(&id).map(|t| (id, TerminalFacts::capture(t)))
+                })
+                .collect();
+            if deferred.ids.is_empty() {
+                deferred.deadline = None;
+            }
+            facts
+        };
+        self.registry_writer.save_facts(facts);
     }
 
     pub(crate) fn checkpoint_docs(&self) -> io::Result<()> {
@@ -332,10 +358,13 @@ impl Core {
         })
     }
 
-    /// For frequent changes a crash may lose (the next start rebuilds them):
-    /// saved within `SAVE_SOON`, once for a burst. Call with the lock held.
-    pub fn save_soon(&self) {
-        if !self.dirty.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    /// Frequent terminal changes can wait for the first change's deadline.
+    /// Call with the state lock held so the timer can capture them in order.
+    pub(crate) fn save_soon(&self, id: u32) {
+        let mut deferred = self.deferred_facts.lock().expect("deferred facts lock");
+        deferred.ids.insert(id);
+        if deferred.deadline.is_none() {
+            deferred.deadline = Some(tokio::time::Instant::now() + SAVE_SOON);
             self.save_due.notify_one();
         }
     }
@@ -343,12 +372,24 @@ impl Core {
     pub async fn save_when_due(self: Arc<Self>) {
         loop {
             self.save_due.notified().await;
-            tokio::time::sleep(SAVE_SOON).await;
-            let st = self.lock();
-            if self.dirty.load(std::sync::atomic::Ordering::SeqCst) {
-                self.save(&st);
+            while let Some(at) = self.submit_due_facts() {
+                tokio::time::sleep_until(at).await;
             }
         }
+    }
+
+    fn submit_due_facts(&self) -> Option<tokio::time::Instant> {
+        let st = self.lock();
+        let ids = {
+            let mut deferred = self.deferred_facts.lock().expect("deferred facts lock");
+            let at = deferred.deadline?;
+            if at > tokio::time::Instant::now() {
+                return Some(at);
+            }
+            std::mem::take(&mut *deferred).ids
+        };
+        self.save_facts(&st, ids);
+        None
     }
 
     /// A holder of our build for new terminals, started if there is none.

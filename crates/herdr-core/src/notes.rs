@@ -133,7 +133,7 @@ impl Core {
         {
             t.seen = t.news;
             t.seen_ms = Some(now_ms());
-            self.save(&st);
+            self.save_facts(&st, [id]);
         }
     }
 
@@ -202,7 +202,7 @@ impl Core {
                         let t = st.reg.terminals.get_mut(id).expect("listed");
                         t.noted = t.noted.max(t.news);
                     }
-                    self.save(&st);
+                    self.save_facts(&st, kids);
                     crate::remote::tell_peer(&self, &mut st, &parent, &notes);
                 }
                 Job::Orphaned(parent) => {
@@ -332,7 +332,7 @@ impl Core {
                 t.noted = t.noted.max(*news);
             }
         }
-        self.save(&st);
+        self.save_facts(&st, told.iter().map(|(id, _)| *id));
         Ok(!told.is_empty() || had_afar)
     }
 }

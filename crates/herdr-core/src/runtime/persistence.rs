@@ -1,5 +1,5 @@
 //! Ordered registry persistence, without disk IO on the core state lock.
-use super::label_store::{LabelStore, Labels};
+use super::registry_store::{Labels, RegistryStore, TerminalFacts};
 use crate::terminals::Registry;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -30,19 +30,27 @@ pub(super) struct Batch {
     deadline: Instant,
     snapshot: Option<Registry>,
     labels: BTreeMap<u32, Labels>,
+    facts: BTreeMap<u32, TerminalFacts>,
 }
 
 impl Batch {
+    fn new(version: u64, deadline: Instant) -> Self {
+        Self { version, deadline, snapshot: None, labels: BTreeMap::new(), facts: BTreeMap::new() }
+    }
+
     fn retry(self, pending: &mut Option<Self>) {
         let Some(newer) = pending else {
             *pending = Some(self);
             return;
         };
-        // A newer full snapshot has everything before it, including failed labels.
+        // A newer full snapshot includes the failed overrides.
         if newer.snapshot.is_none() {
             newer.snapshot = self.snapshot;
             for (id, labels) in self.labels {
                 newer.labels.entry(id).or_insert(labels);
+            }
+            for (id, facts) in self.facts {
+                newer.facts.entry(id).or_insert(facts);
             }
         }
     }
@@ -55,13 +63,21 @@ struct Completion {
 }
 
 impl RegistryWriter {
-    pub fn new(mut store: LabelStore) -> io::Result<Self> {
+    pub fn new(mut store: RegistryStore) -> io::Result<Self> {
         Self::start(move |batch| {
             if let Some(snapshot) = &mut batch.snapshot {
                 store.save_snapshot(snapshot)?;
-                batch.snapshot = None; // A label failure must not redo a successful checkpoint.
+                batch.snapshot = None; // An override failure must not redo this checkpoint.
             }
-            store.save_labels(&batch.labels)
+            let facts = store.save_facts(&batch.facts);
+            if facts.is_ok() {
+                batch.facts.clear();
+            }
+            let labels = store.save_labels(&batch.labels);
+            if labels.is_ok() {
+                batch.labels.clear();
+            }
+            facts.and(labels)
         })
     }
 
@@ -117,12 +133,7 @@ impl RegistryWriter {
         let (mutex, changed) = &*self.queue;
         let mut pending = mutex.lock().unwrap();
         pending.submitted += 1;
-        pending.latest = Some(Batch {
-            version: pending.submitted,
-            deadline: Instant::now(),
-            snapshot: Some(snapshot),
-            labels: BTreeMap::new(),
-        });
+        pending.latest = Some(Batch { snapshot: Some(snapshot), ..Batch::new(pending.submitted, Instant::now()) });
         changed.notify_one();
     }
 
@@ -131,14 +142,25 @@ impl RegistryWriter {
         let mut pending = mutex.lock().unwrap();
         pending.submitted += 1;
         let version = pending.submitted;
-        let batch = pending.latest.get_or_insert_with(|| Batch {
-            version,
-            deadline: Instant::now() + LABEL_BATCH_WINDOW,
-            snapshot: None,
-            labels: BTreeMap::new(),
-        });
+        let batch = pending.latest.get_or_insert_with(|| Batch::new(version, Instant::now() + LABEL_BATCH_WINDOW));
         batch.version = version;
         batch.labels.insert(id, labels);
+        changed.notify_one();
+    }
+
+    pub fn save_facts(&self, facts: BTreeMap<u32, TerminalFacts>) {
+        if facts.is_empty() {
+            return;
+        }
+        let (mutex, changed) = &*self.queue;
+        let mut pending = mutex.lock().unwrap();
+        pending.submitted += 1;
+        let version = pending.submitted;
+        let now = Instant::now();
+        let batch = pending.latest.get_or_insert_with(|| Batch::new(version, now));
+        batch.version = version;
+        batch.deadline = now; // Never wait for the label batching window.
+        batch.facts.extend(facts);
         changed.notify_one();
     }
 
@@ -212,7 +234,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hc-writer-{}", crate::platform::random_hex()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("terminals.json");
-        let writer = RegistryWriter::new(LabelStore::new(&root, None)).unwrap();
+        let writer = RegistryWriter::new(RegistryStore::new(&root, None)).unwrap();
         writer.save(snapshot(1));
         writer.save(snapshot(2));
         writer.flush().await.unwrap();
@@ -324,6 +346,66 @@ mod tests {
             (Some(2), BTreeMap::from([(2, labels("latest")), (3, labels("other"))]))
         );
         release.send(()).unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    fn fact(turn: u64) -> TerminalFacts {
+        let mut reg = Registry::default();
+        let id =
+            reg.create(crate::terminals::NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 0).unwrap();
+        let t = reg.terminals.get_mut(&id).unwrap();
+        t.turn = turn;
+        TerminalFacts::capture(t)
+    }
+
+    #[tokio::test]
+    async fn failed_facts_keep_other_ids_and_do_not_replace_newer_facts_or_labels() {
+        let (started, writes) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let writer = RegistryWriter::start(move |batch| {
+            assert!(batch.snapshot.is_none());
+            started.send((batch.facts.clone(), batch.labels.clone())).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap()
+        })
+        .unwrap();
+        writer.save_facts(BTreeMap::from([(1, fact(1)), (2, fact(2))]));
+        assert_eq!(
+            writes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (BTreeMap::from([(1, fact(1)), (2, fact(2))]), BTreeMap::new())
+        );
+        let first = writer.flush();
+        tokio::pin!(first);
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut first).await.is_err());
+        let labels = Labels::from([("app".into(), "latest".into())]);
+        writer.save_labels(2, labels.clone());
+        writer.save_facts(BTreeMap::from([(2, fact(3))]));
+        release.send(Err(io::Error::other("facts failed"))).unwrap();
+        assert_eq!(first.await.unwrap_err().to_string(), "facts failed");
+        assert_eq!(
+            writes.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (BTreeMap::from([(1, fact(1)), (2, fact(3))]), BTreeMap::from([(2, labels)]))
+        );
+        release.send(Ok(())).unwrap();
+        writer.flush().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_checkpoint_supersedes_failed_facts_but_keeps_later_facts() {
+        let (started, writes) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let writer = RegistryWriter::start(move |batch| {
+            started.send((batch.snapshot.as_ref().map(|r| r.next_id), batch.facts.clone())).unwrap();
+            blocked.recv_timeout(Duration::from_secs(5)).unwrap()
+        })
+        .unwrap();
+        writer.save_facts(BTreeMap::from([(1, fact(1))]));
+        assert_eq!(writes.recv_timeout(Duration::from_secs(5)).unwrap(), (None, BTreeMap::from([(1, fact(1))])));
+        writer.save_facts(BTreeMap::from([(2, fact(2))]));
+        writer.save(snapshot(4));
+        writer.save_facts(BTreeMap::from([(3, fact(3))]));
+        release.send(Err(io::Error::other("facts failed"))).unwrap();
+        assert_eq!(writes.recv_timeout(Duration::from_secs(5)).unwrap(), (Some(4), BTreeMap::from([(3, fact(3))])));
+        release.send(Ok(())).unwrap();
         writer.flush().await.unwrap();
     }
 }
