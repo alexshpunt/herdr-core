@@ -212,6 +212,15 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     assert_eq!(hr["reply_bytes"], hr_bytes);
     assert_eq!(plain.result("server.stats", json!({})), snapshot);
 
+    let cancel = br#"{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":"missing"}}"#;
+    peer.stream.get_mut().write_all(&wire::encode(0, wire::DATA, cancel)).unwrap();
+    let snapshot = peer.result("server.stats", json!({}));
+    let cancelled = group(&snapshot, "$/cancelRequest", Value::Null);
+    assert_eq!(cancelled["calls"], 1);
+    assert_eq!(cancelled["request_bytes"], cancel.len());
+    assert_eq!(cancelled["reply_bytes"], 0);
+    assert_eq!(cancelled["callers"][0]["caller"], "route:review-box");
+
     assert_eq!(plain.result("server.status", json!({}))["pid"], pid);
     let terminal_after = plain.result("terminal.get", json!({"terminal": address}));
     assert_eq!(terminal_after["pid"], terminal_before["pid"]);
