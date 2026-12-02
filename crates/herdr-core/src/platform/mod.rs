@@ -91,6 +91,7 @@ const CORE_INPUTS: &[&str] = &[
     "HC_READY_MS",
     "HC_RECONNECT_MS",
     "HC_RETAIN_MS",
+    crate::rpc_stats::ENV,
     "HC_SETTLE_MS",
     "HC_SPAWN_MS",
     "HC_SSH",
@@ -362,6 +363,10 @@ pub fn monitor_host_shutdown() -> impl Sized {
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
+#[cfg(windows)]
+mod windows_listener;
+#[cfg(windows)]
+pub use windows_listener::*;
 #[cfg(windows)]
 mod windows_exec;
 #[cfg(windows)]

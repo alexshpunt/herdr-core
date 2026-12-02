@@ -5,6 +5,7 @@ use crate::api::{self, CoreInfo};
 use crate::paths::Paths;
 use crate::platform::{self, AsyncListener};
 use crate::rpc::{self, RpcError};
+use crate::rpc_stats::{self, StatsParams};
 use crate::runtime::Core;
 use crate::wire::{self, Conn};
 use serde_json::Value;
@@ -61,12 +62,20 @@ pub fn serve() -> io::Result<()> {
     io::Write::write_all(&mut lock, paths.socket.as_os_str().as_encoded_bytes())?;
     // The winning serve is still single-threaded, including when launched by an old holder.
     let _ = platform::login_session();
-    unsafe { crate::restart::restore(&paths) };
+    let stats_enabled = std::env::var_os(rpc_stats::ENV).is_some_and(|value| value == "1");
+    unsafe {
+        crate::restart::restore(&paths);
+        // A startup flag must not reach terminals or the saved restart environment.
+        std::env::remove_var(rpc_stats::ENV);
+    }
     let info = load_identity(&paths.state, platform::machine_id())?;
     let socket = paths.socket.clone();
     let _shutdown_watch = platform::monitor_host_shutdown();
     // Adopt the holder's terminals before anyone can talk to us.
     let core = Core::start(paths, info)?;
+    if stats_enabled {
+        core.rpc_stats.snapshot(StatsParams { enable: Some(true), reset: false });
+    }
     let bound = AsyncListener::bind(&socket)?;
 
     tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(async {
@@ -95,7 +104,7 @@ pub fn serve() -> io::Result<()> {
         let result = loop {
             tokio::select! {
                 accepted = listener.accept() => match accepted {
-                    Ok((read, write)) => { tokio::spawn(connection(core.clone(), read, write)); }
+                    Ok((read, write, pid)) => { tokio::spawn(connection(core.clone(), read, write, pid)); }
                     Err(e) => break Err(e),
                 },
                 _ = core.stop.notified() => break Ok(()),
@@ -184,7 +193,7 @@ fn hostname() -> String {
 
 /// A connection starts in plain mode (one JSON-RPC message per line);
 /// a successful `hello` with `framed: true` switches it to frames.
-async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer) -> io::Result<()> {
+async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer, pid: Option<u32>) -> io::Result<()> {
     let mut read = BufReader::new(read);
     let mut line = String::new();
     let plain = std::sync::Mutex::new(None);
@@ -203,7 +212,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
         if line.trim().is_empty() {
             continue;
         }
-        let handling = handle(&core, None, Some(&plain), line.as_bytes());
+        let handling = handle(&core, None, Some(&plain), pid, line.as_bytes());
         // An exec ends when its caller goes away.
         let method = serde_json::from_str::<Value>(&line).ok().and_then(|r| r["method"].as_str().map(String::from));
         let handled = match method.as_deref() {
@@ -239,7 +248,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
             _ => handling.await,
         };
         let wrote = match &handled.reply {
-            Some(reply) => write.write_all(format!("{reply}\n").as_bytes()).await,
+            Some(reply) => write.write_all(reply.json.as_bytes()).await,
             None => Ok(()),
         };
         // Even if the caller is gone: `hc server stop` typed in one of our
@@ -262,7 +271,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
     // It ends when it closes, can't be written to, or stopped reading so long
     // that its replies passed `MAX_CONTROL`.
     let result = tokio::select! {
-        result = read_frames(&core, &conn, &mut read) => result,
+        result = read_frames(&core, &conn, &mut read, pid) => result,
         _ = &mut writer => Ok(()),
         () = conn.end.notified() => Ok(()),
         () = conn.overflowed.notified() => {
@@ -376,7 +385,7 @@ async fn write_frames(core: Arc<Core>, conn: Arc<Conn>, mut write: Writer) -> io
     }
 }
 
-async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> io::Result<()> {
+async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader, pid: Option<u32>) -> io::Result<()> {
     let u16_at = |p: &[u8], i: usize| u16::from_le_bytes([p[i], p[i + 1]]);
     // Execs and puts running for this connection by request id: they end when it
     // closes, or when it gives up on one (`$/cancelRequest`).
@@ -401,6 +410,10 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                 }
                 let request = serde_json::from_slice::<Value>(&payload).unwrap_or_default();
                 if request["method"] == "$/cancelRequest" {
+                    let _sample = core.rpc_stats.begin("$/cancelRequest", &request, || {
+                        let route = conn.peer_name.get().map(String::as_str);
+                        (rpc_stats::caller(route, pid), payload.len())
+                    });
                     let id = request["params"]["id"].to_string();
                     execs.0.iter().filter(|(of, _)| *of == id).for_each(|(_, exec)| exec.abort());
                     sends.cancel(Some(&id));
@@ -410,13 +423,14 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader) -> i
                 let pending = crate::api::begin_read(conn, &request);
                 let (core, conn) = (core.clone(), conn.clone());
                 let call = async move {
-                    let handled = SEND_CANCELLED.scope(cancelled, handle(&core, Some(&conn), None, &payload)).await;
+                    let handled =
+                        SEND_CANCELLED.scope(cancelled, handle(&core, Some(&conn), None, pid, &payload)).await;
                     drop(pending);
                     if let Some(reply) = &handled.reply {
                         conn.with(|out| {
-                            out.control(wire::encode(0, wire::DATA, reply.to_string().as_bytes()));
-                            if let Some(channel) = reply["result"]["channel"].as_u64() {
-                                out.resume(channel as u32);
+                            out.control(wire::encode(0, wire::DATA, reply.json.as_bytes()));
+                            if let Some(channel) = reply.resume {
+                                out.resume(channel);
                             }
                         });
                     }
@@ -505,8 +519,23 @@ impl Drop for Execs {
     }
 }
 
+struct Reply {
+    json: String,
+    resume: Option<u32>,
+}
+
+impl Reply {
+    fn new(value: Value, framed: bool) -> Self {
+        if framed {
+            Self { json: value.to_string(), resume: value["result"]["channel"].as_u64().map(|n| n as u32) }
+        } else {
+            Self { json: format!("{value}\n"), resume: None }
+        }
+    }
+}
+
 struct Handled {
-    reply: Option<Value>,
+    reply: Option<Reply>,
     framed: bool,
     stop: bool,
 }
@@ -524,9 +553,11 @@ async fn handle(
     core: &Arc<Core>,
     conn: Option<&Arc<Conn>>,
     plain: Option<&std::sync::Mutex<Option<api::PlainSub>>>,
+    pid: Option<u32>,
     message: &[u8],
 ) -> Handled {
-    let reply = |reply| Handled { reply: Some(reply), framed: false, stop: false };
+    let framed_input = conn.is_some();
+    let reply = |value| Handled { reply: Some(Reply::new(value, framed_input)), framed: false, stop: false };
     let request: Value = match serde_json::from_slice(message) {
         Ok(v) => v,
         Err(e) => return reply(rpc::response(Value::Null, Err(RpcError::parse_error(e.to_string())))),
@@ -535,6 +566,15 @@ async fn handle(
         let err = RpcError::invalid_request("missing method");
         return reply(rpc::response(request["id"].clone(), Err(err)));
     };
+    let mut sample = core.rpc_stats.begin(method, &request, || {
+        let route = conn.and_then(|c| c.peer_name.get()).map(String::as_str);
+        let payload = if framed_input {
+            message
+        } else {
+            message.strip_suffix(b"\r\n").or_else(|| message.strip_suffix(b"\n")).unwrap_or(message)
+        };
+        (rpc_stats::caller(route, pid), payload.len())
+    });
     let call = api::Call { core, conn, plain };
     let params = crate::remote::from_peer(core, conn, request["params"].clone());
     let result = match crate::remote::route(core, method, &params) {
@@ -563,7 +603,11 @@ async fn handle(
     let framed = ok && method == "hello" && result.as_ref().is_ok_and(|r| r["framed"] == true);
     let stop = ok && (method == "server.stop" || method == "server.restart");
     // Requests without an id are notifications: no reply.
-    let reply = request.get("id").map(|id| rpc::response(id.clone(), result));
+    let reply = request.get("id").map(|id| Reply::new(rpc::response(id.clone(), result), framed_input));
+    if let Some(sample) = &mut sample {
+        let bytes = reply.as_ref().map_or(0, |reply| reply.json.len() - usize::from(!framed_input));
+        sample.reply(bytes);
+    }
     Handled { reply, framed, stop }
 }
 
