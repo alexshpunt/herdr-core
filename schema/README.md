@@ -168,10 +168,10 @@ Each event's `data`, and how to apply it to a snapshot:
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null |
-| `slept` | `{at}` | set `state: "asleep"` and `slept_at: at`, clear `pid` and `reason`, and drop `foreground` |
-| `waking` | `{}` | set `state: "waking"` and clear `wake_error` |
-| `woke` | `{pid}` (older cores omit `pid`) | set `state: "live"` and `pid` (null if omitted), clear `reason` and `wake_error`, and reattach |
-| `wake_failed` | `{reason}` | set `state: "asleep"` and `wake_error: reason`, and clear `pid` |
+| `slept` | `{at}` | set `state: "asleep"` and `slept_at: at`, clear `pid`, `reason` and `wake_attempt_id`, and drop `foreground` |
+| `waking` | `{wake_attempt_id}` | set `state: "waking"` and `wake_attempt_id`, and clear `wake_error` |
+| `woke` | `{pid, wake_attempt_id}` | set `state: "live"` and `pid` (null if omitted), clear `reason`, `wake_error` and `wake_attempt_id`, and reattach |
+| `wake_failed` | `{reason, wake_attempt_id}` | set `state: "asleep"`, `wake_error: reason` and `wake_attempt_id`, and clear `pid` |
 | `sleep_options` | `{sleep_after, effective_sleep_after, sleep_after_source, hold}` | set all four; also sent when the machine default changes the terminal's effective timeout |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |
 | `removed` | `{}` | drop it |
@@ -181,6 +181,13 @@ Each event's `data`, and how to apply it to a snapshot:
 | `labels` | `{labels}`: all labels now; plus `record` (the whole `Terminal`) when it newly matches your filter | replace `labels`; with `record`, add it; with a label filter, a terminal that no longer matches leaves your view (you still get this event) |
 | `size` | `{cols, rows}` | set both |
 | `foreground` | `{pid, name, argv, cwd}`, or null: what runs in it now (the foreground process group's leader) and its folder; read about twice a second | set `foreground` |
+
+`wake_attempt_id` is an opaque string, new for each transition from asleep to
+waking. Requests that join an in-progress wake share the same attempt. An
+asleep terminal retains its failed attempt ID (including after a broker
+restart); a successful wake clears it from the terminal record. Older cores
+omit the field from snapshots and events. Treat an omitted ID as unknown,
+and do not reuse an ID from a previous event.
 
 Terminals on machines this core added are in the same stream, addressed as
 seen from here (`rohan/t7`), in the same order and filters (`terminal`,

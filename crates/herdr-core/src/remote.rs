@@ -656,6 +656,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "slept" => {
             record["state"] = "asleep".into();
             record["slept_at"] = data["at"].clone();
+            record["wake_attempt_id"] = Value::Null;
             record["pid"] = Value::Null;
             record["reason"] = Value::Null;
             record.as_object_mut().map(|r| r.remove("foreground"));
@@ -663,6 +664,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "waking" => {
             record["state"] = "waking".into();
             record["wake_error"] = Value::Null;
+            record["wake_attempt_id"] = data["wake_attempt_id"].clone();
         }
         "woke" => {
             record["state"] = "live".into();
@@ -670,11 +672,13 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             set(record, &["pid"]);
             record["reason"] = Value::Null;
             record["wake_error"] = Value::Null;
+            record["wake_attempt_id"] = Value::Null;
         }
         "wake_failed" => {
             record["state"] = "asleep".into();
             record["pid"] = Value::Null;
             record["wake_error"] = data["reason"].clone();
+            record["wake_attempt_id"] = data["wake_attempt_id"].clone();
         }
         "sleep_options" => set(record, &["sleep_after", "effective_sleep_after", "sleep_after_source", "hold"]),
         "size" => set(record, &["cols", "rows"]),

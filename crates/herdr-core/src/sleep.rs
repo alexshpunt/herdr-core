@@ -146,6 +146,7 @@ impl Core {
         t.state = "asleep".into();
         t.sleeping = false;
         t.slept_at = Some(at);
+        t.wake_attempt_id = None;
         t.scope = None;
         self.emit(st, "slept", id, json!({"at": at}));
         self.save(st);
@@ -163,7 +164,8 @@ impl Core {
             t.pid = None;
             t.wake_error = Some(error.message.clone());
             t.resume = None;
-            self.emit(&mut st, "wake_failed", id, json!({"reason": error.message}));
+            let data = json!({"reason": error.message, "wake_attempt_id": t.wake_attempt_id});
+            self.emit(&mut st, "wake_failed", id, data);
             self.save(&st);
             self.changed.notify_waiters();
         }
@@ -184,12 +186,14 @@ impl Core {
                 (tx.subscribe(), false)
             } else if t.state == "asleep" {
                 let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
+                let wake_attempt_id = crate::platform::random_hex();
                 t.state = "waking".into();
                 t.wake_error = None;
+                t.wake_attempt_id = Some(wake_attempt_id.clone());
                 t.recovering = false;
                 let (tx, rx) = tokio::sync::watch::channel(None);
                 st.wake_ops.insert(id, tx);
-                self.emit(&mut st, "waking", id, json!({}));
+                self.emit(&mut st, "waking", id, json!({"wake_attempt_id": wake_attempt_id}));
                 self.save(&st);
                 self.changed.notify_waiters();
                 (rx, true)

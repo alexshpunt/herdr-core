@@ -73,6 +73,35 @@ fn sleeping_terminal_retains_its_screen_and_wakes_in_place() {
     s.shows(&t, "after-wake");
 }
 
+#[test]
+fn sleeping_terminal_retains_distinct_failed_wake_attempts() {
+    let s = Session::new();
+    let t = s.bg(&["--keep", "powershell.exe", "-NoProfile", "-Command", "Write-Output frozen; Start-Sleep 100"]);
+    let missing = s.root.join("missing-recovery.exe");
+    s.json(&["keep", &t, "--", missing.to_str().unwrap()]);
+    s.shows(&t, "frozen");
+    let asleep = s.json(&["sleep", &t]);
+    let fail = || {
+        let out = cmd(&s.name, &s.root).args(["wake", &t]).output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+        assert_eq!(error["error"]["kind"], "spawn_failed", "{error}");
+        let record = s.json(&["get", &t]);
+        assert_eq!(record["state"], "asleep");
+        assert_eq!(record["slept_at"], asleep["slept_at"]);
+        assert!(record["wake_attempt_id"].as_str().is_some_and(|id| !id.is_empty()));
+        record
+    };
+    let first = fail();
+    let second = fail();
+    assert!(first["wake_error"].is_string());
+    assert_eq!(first["wake_error"], second["wake_error"]);
+    assert_ne!(first["wake_attempt_id"], second["wake_attempt_id"]);
+    s.json(&["server", "restart"]);
+    assert_eq!(s.json(&["get", &t])["wake_attempt_id"], second["wake_attempt_id"]);
+    assert!(s.read(&t).contains("frozen"));
+}
+
 static LIVE: Mutex<Vec<(String, PathBuf)>> = Mutex::new(Vec::new());
 
 struct Session {
