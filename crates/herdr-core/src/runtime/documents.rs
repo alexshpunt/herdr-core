@@ -6,6 +6,9 @@ use std::io::{self, Write};
 use std::ops::Bound::{Included, Unbounded};
 use std::path::{Path, PathBuf};
 
+// One scratch name for the whole store, outside the doc-*.json namespace.
+const RETIRED_DOC: &str = ".retired";
+
 #[derive(Default)]
 pub(crate) struct Documents {
     records: BTreeMap<String, DocGetResult>,
@@ -21,10 +24,12 @@ impl Documents {
         let records: BTreeMap<String, DocGetResult> = read_or_quarantine(&state.join("docs.json"));
         let checkpoint_names = records.keys().cloned().collect();
         let mut docs = Self { records, checkpoint_names, deleted_version_floor, needs_checkpoint: false };
-        let entries = match std::fs::read_dir(state.join("docs")) {
+        let directory = state.join("docs");
+        let entries = match std::fs::read_dir(&directory) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(docs),
             entries => entries?,
         };
+        cleanup_retired(&directory);
         for entry in entries {
             let entry = entry?;
             let file = entry.file_name();
@@ -80,25 +85,32 @@ impl Documents {
             self.deleted_version_floor = version;
         }
 
-        // Prune the rollback checkpoint before unlinking the per-name copy,
-        // so a restart after unlink cannot resurrect a checkpointed record.
-        if self.checkpoint_names.contains(name) {
-            let path = state.join("docs.json");
-            let mut checkpoint: BTreeMap<String, DocGetResult> = read_state(&path)?;
-            checkpoint.remove(name);
-            write_atomic_durable(&path, &serde_json::to_vec(&checkpoint)?)?;
-            self.checkpoint_names.remove(name);
-            // If unlink fails, a clean stop must put the still-live entry back
-            // in the checkpoint for older cores.
-            self.needs_checkpoint = true;
+        let path = state.join("docs.json");
+        let mut checkpoint = if self.checkpoint_names.contains(name) {
+            Some(read_state::<BTreeMap<String, DocGetResult>>(&path)?)
+        } else {
+            None
+        };
+        // Remove the older copy first. Either copy can be newer after a downgrade.
+        // On interruption the surviving copy must not expose an older CAS version.
+        let retire_first =
+            checkpoint.as_ref().and_then(|records| records.get(name)).is_some_and(|r| r.version == version);
+        if retire_first {
+            retire(state, name)?;
         }
-
-        match std::fs::remove_file(record_path(state, name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
+        if let Some(checkpoint) = checkpoint.as_mut() {
+            checkpoint.remove(name);
+            // Even a failed durable write may have replaced the checkpoint.
+            // A clean stop must put the still-live entry back if deletion fails.
+            self.needs_checkpoint = true;
+            write_atomic_durable(&path, &serde_json::to_vec(checkpoint)?)?;
+            self.checkpoint_names.remove(name);
+        }
+        if !retire_first {
+            retire(state, name)?;
         }
         self.records.remove(name);
+        cleanup_retired(&state.join("docs"));
         Ok(())
     }
 
@@ -114,6 +126,32 @@ impl Documents {
 
 fn record_path(state: &Path, name: &str) -> PathBuf {
     state.join("docs").join(format!("doc-{name}.json"))
+}
+
+fn retire(state: &Path, name: &str) -> io::Result<()> {
+    let directory = state.join("docs");
+    match crate::platform::rename_durable(&record_path(state, name), &directory.join(RETIRED_DOC)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // A legacy-only record has no file. On Unix this may also be a retry
+            // after rename succeeded but the directory sync failed.
+            #[cfg(unix)]
+            match std::fs::File::open(directory) {
+                Ok(dir) => dir.sync_all()?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn cleanup_retired(directory: &Path) {
+    if let Err(e) = std::fs::remove_file(directory.join(RETIRED_DOC))
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        let _ = writeln!(io::stderr(), "core: cannot clean up retired document: {e}");
+    }
 }
 
 fn read_or_quarantine<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
