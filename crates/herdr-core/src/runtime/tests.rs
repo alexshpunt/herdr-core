@@ -446,6 +446,10 @@ async fn a_wait_leaves_nothing_registered_however_it_ends() {
 }
 
 fn test_core() -> (Arc<Core>, PathBuf) {
+    test_core_with_checkpoint(None)
+}
+
+fn test_core_with_checkpoint(legacy: Option<Value>) -> (Arc<Core>, PathBuf) {
     let root = std::env::temp_dir().join(format!("hc-persistence-{}", platform::random_hex()));
     let paths = Paths {
         state: root.join("state"),
@@ -454,8 +458,96 @@ fn test_core() -> (Arc<Core>, PathBuf) {
         holder_socket: root.join("run/core.holder.sock"),
     };
     paths.create_dirs().unwrap();
+    if let Some(legacy) = legacy {
+        std::fs::write(paths.state.join("docs.json"), legacy.to_string()).unwrap();
+    }
     let core = Core::start(paths, CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
     (core, root)
+}
+
+#[tokio::test]
+async fn starting_core_reads_legacy_documents_without_copying_them() {
+    let legacy = json!({"mailbox": {"value": "pending", "version": 9}});
+    let (core, root) = test_core_with_checkpoint(Some(legacy.clone()));
+    let call = crate::api::Call { core: &core, conn: None, plain: None };
+    let mailbox = crate::api::dispatch(&call, "doc.get", json!({"name": "mailbox"})).await.unwrap();
+    let copied = core.paths.state.join("docs/doc-mailbox.json").exists();
+    drop(core);
+    remove_root(root);
+    assert_eq!(mailbox, legacy["mailbox"]);
+    assert!(!copied, "Core::start must not wait for the migration copy");
+}
+
+#[tokio::test]
+async fn a_paused_document_import_preserves_legacy_versions_and_concurrent_cas() {
+    let (core, root) = test_core_with_checkpoint(Some(json!({
+        "app.first": {"value": null, "version": 4},
+        "app.mailbox": {"value": "pending", "version": 9},
+        "app.remaining": {"value": true, "version": 3},
+    })));
+    let docs = core.paths.state.join("docs");
+    let (paused, awaiting_pause) = oneshot::channel();
+    let (resume, awaiting_resume) = mpsc::channel();
+    let pause = Mutex::new(Some((paused, awaiting_resume)));
+    // Pause after staging the old mailbox value, before publishing it.
+    let import = core
+        .start_document_import_with(move |name| {
+            if name == "app.mailbox" {
+                let (paused, awaiting_resume) = pause.lock().unwrap().take().unwrap();
+                paused.send(()).unwrap();
+                awaiting_resume.recv_timeout(Duration::from_secs(5)).unwrap();
+            }
+        })
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), awaiting_pause).await.unwrap().unwrap();
+    assert!(docs.join("doc-app.first.json").is_file());
+    assert!(!docs.join("doc-app.mailbox.json").exists());
+    assert!(!docs.join("doc-app.remaining.json").exists());
+
+    let call = crate::api::Call { core: &core, conn: None, plain: None };
+    let rpc = |method, params| crate::api::dispatch(&call, method, params);
+    assert_eq!(
+        rpc("doc.get", json!({"name": "app.mailbox"})).await.unwrap(),
+        json!({"value": "pending", "version": 9})
+    );
+    assert_eq!(
+        rpc("doc.list", json!({"prefix": "app."})).await.unwrap(),
+        json!({"docs": [
+            {"name": "app.first", "version": 4},
+            {"name": "app.mailbox", "version": 9},
+            {"name": "app.remaining", "version": 3}
+        ]})
+    );
+    assert_eq!(
+        rpc("doc.set", json!({"name": "app.mailbox", "version": 0, "value": "wrong"})).await.unwrap_err().kind,
+        "conflict"
+    );
+
+    let deleting = rpc("doc.delete", json!({"name": "app.mailbox", "version": 9}));
+    tokio::pin!(deleting);
+    tokio::select! {
+        biased;
+        result = &mut deleting => panic!("delete did not wait for import: {result:?}"),
+        () = async {} => {}
+    }
+    assert_eq!(
+        rpc("doc.set", json!({"name": "app.mailbox", "version": 9, "value": "accepted"})).await.unwrap(),
+        json!({"version": 10})
+    );
+    resume.send(()).unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), &mut deleting).await.unwrap().unwrap_err().kind,
+        "conflict",
+        "delete must check CAS after import"
+    );
+    import.stop().await;
+    let mailbox = json!({"value": "accepted", "version": 10});
+    assert_eq!(rpc("doc.get", json!({"name": "app.mailbox"})).await.unwrap(), mailbox);
+    assert_eq!(read_state::<Value>(&docs.join("doc-app.mailbox.json")).unwrap()["value"], mailbox["value"]);
+    rpc("doc.delete", json!({"name": "app.first", "version": 4})).await.unwrap();
+    assert!(!core.paths.state.join("docs.json").exists());
+    assert_eq!(read_state::<Value>(&docs.join("doc-app.remaining.json")).unwrap()["version"], 3);
+    remove_root(root);
 }
 
 #[tokio::test]
