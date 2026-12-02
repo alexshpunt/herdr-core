@@ -141,6 +141,14 @@ Report with `hc send t3 "<result or blocker>"` when done or stuck, not just to
 acknowledge. hc itself notifies you when a child cannot report (blocked,
 error, exited); inspect its screen.
 
+## Watch application documents
+
+API clients can subscribe with `events.subscribe` and `docs: ["name", "prefix*"]`.
+A `doc` event carries the name and version, not the value. Version `0` means
+the document was deleted; a stored `null` still has a nonzero version.
+Use `doc.get` to fetch the current value after subscribing, reconnecting,
+or receiving a `missed` notification.
+
 ## Run programs
 
 API clients that already know a terminal's pane size can pass `size: {cols, rows}`
