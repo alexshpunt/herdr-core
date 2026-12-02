@@ -20,7 +20,11 @@ async fn waking_is_announced_before_waiting_for_a_holder() {
         let t = st.reg.terminals.get_mut(&id).unwrap();
         t.state = "asleep".into();
         t.recover = Some(vec!["sh".into()]);
-        core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
+        core.subscribe(
+            &mut st,
+            Filter::default(),
+            Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)), pid: None },
+        );
         id
     };
     let (ready_tx, ready_rx) = mpsc::channel();
@@ -975,7 +979,11 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
             title: String::new(),
             msg: String::new(),
         });
-        core.subscribe(&mut st, Filter::default(), Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)) });
+        core.subscribe(
+            &mut st,
+            Filter::default(),
+            Sink::Plain { tx, behind: Arc::new(AtomicBool::new(false)), pid: None },
+        );
         id
     };
     let welcome = proto::Welcome {

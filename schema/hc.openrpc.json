@@ -231,6 +231,40 @@
       "Empty": {
         "type": "object"
       },
+      "EventStats": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "Event type, or `heartbeat` or `missed`. Null groups keys past the limit (64 types, 128 bytes per key).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subscribers": {
+            "description": "First 256 socket identities for this type, plus an overflow row for excess or oversized keys.",
+            "items": {
+              "$ref": "#/components/schemas/SubscriberStats"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "count",
+          "bytes",
+          "subscribers"
+        ],
+        "type": "object"
+      },
       "ExecResult": {
         "properties": {
           "code": {
@@ -1348,11 +1382,16 @@
               "$ref": "#/components/schemas/MethodStats"
             },
             "type": "array"
+          },
+          "traffic": {
+            "$ref": "#/components/schemas/TrafficStats",
+            "description": "Outgoing event notifications and terminal viewer DATA; not CPU measurements."
           }
         },
         "required": [
           "enabled",
-          "methods"
+          "methods",
+          "traffic"
         ],
         "type": "object"
       },
@@ -1526,6 +1565,32 @@
         "required": [
           "seq",
           "terminals"
+        ],
+        "type": "object"
+      },
+      "SubscriberStats": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subscriber": {
+            "description": "Socket peer PID (pid:N), established peer (route:NAME), unknown, or null for overflow.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "bytes"
         ],
         "type": "object"
       },
@@ -1851,6 +1916,55 @@
           "screen",
           "cols",
           "rows"
+        ],
+        "type": "object"
+      },
+      "TerminalOutputStats": {
+        "properties": {
+          "bytes": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "count": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "terminal": {
+            "description": "Terminal address. Null groups keys past the limit (1024 addresses, 128 bytes per key).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "bytes"
+        ],
+        "type": "object"
+      },
+      "TrafficStats": {
+        "properties": {
+          "events": {
+            "description": "Notifications queued or written, grouped by type. Bytes are JSON only, without LF.",
+            "items": {
+              "$ref": "#/components/schemas/EventStats"
+            },
+            "type": "array"
+          },
+          "terminal_output": {
+            "description": "DATA frames handed to the socket writer, including first paint and repaint, per terminal address.\nBytes are payload only; fanout to different viewers counts separately.",
+            "items": {
+              "$ref": "#/components/schemas/TerminalOutputStats"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events",
+          "terminal_output"
         ],
         "type": "object"
       },

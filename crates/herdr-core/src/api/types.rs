@@ -576,11 +576,18 @@ pub struct SubscribeResult {
     pub channel: Option<u32>,
 }
 
+/// Pending subscription and peer credentials for a plain socket.
+pub struct PlainSubscription {
+    pub pid: Option<u32>,
+    pub pending: std::sync::Mutex<Option<PlainSub>>,
+}
+
 /// A plain-mode subscription handed to the connection after the reply.
 pub struct PlainSub {
     pub rx: tokio::sync::mpsc::Receiver<String>,
     pub behind: Arc<std::sync::atomic::AtomicBool>,
     pub filter: crate::events::Filter,
+    pub pid: Option<u32>,
 }
 
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]

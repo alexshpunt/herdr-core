@@ -119,6 +119,7 @@ pub struct Conn {
     outbox: std::sync::Mutex<Outbox>,
     /// Route name assigned by the core when a framed peer joins.
     pub(crate) peer_name: std::sync::OnceLock<String>,
+    peer_pid: Option<u32>,
     pub wake: tokio::sync::Notify,
     /// The writer put out what was ready: queues may have shrunk (readers that wait for room).
     pub drained: tokio::sync::Notify,
@@ -137,6 +138,13 @@ pub struct Conn {
 }
 
 impl Conn {
+    pub(crate) fn for_peer(peer_pid: Option<u32>) -> Self {
+        Self { peer_pid, ..Self::default() }
+    }
+
+    pub(crate) fn subscriber(&self) -> String {
+        crate::rpc_stats::caller(self.peer_name.get().map(String::as_str), self.peer_pid)
+    }
     pub fn outbox(&self) -> std::sync::MutexGuard<'_, Outbox> {
         self.outbox.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -166,6 +174,7 @@ struct Stream {
     ending: Option<Vec<u8>>,
     /// This channel is relayed to another core.
     relayed: bool,
+    terminal: Option<Box<str>>,
 }
 
 /// What one connection still has to send. Control frames always go first;
@@ -204,8 +213,19 @@ impl Outbox {
                 credit: WINDOW,
                 ending: None,
                 relayed: false,
+                terminal: None,
             },
         );
+    }
+
+    pub(crate) fn set_terminal(&mut self, channel: u32, address: &str) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.terminal = Some(address.into());
+        }
+    }
+
+    pub(crate) fn has_stream(&self, channel: u32) -> bool {
+        self.streams.contains_key(&channel)
     }
 
     pub fn set_relayed(&mut self, channel: u32, relayed: bool) {
@@ -310,7 +330,16 @@ impl Outbox {
         }
     }
 
+    #[cfg(test)]
     pub fn next_frame(&mut self) -> Option<Vec<u8>> {
+        self.take_frame(|_, _| {})
+    }
+
+    pub(crate) fn next_frame_tracked(&mut self, stats: &crate::rpc_stats::Stats) -> Option<Vec<u8>> {
+        self.take_frame(|terminal, bytes| stats.record_output(|| Some((terminal, bytes))))
+    }
+
+    fn take_frame(&mut self, count: impl FnOnce(&str, usize)) -> Option<Vec<u8>> {
         if let Some(frame) = self.control.pop_front() {
             self.control_bytes -= frame.len();
             return Some(frame);
@@ -341,6 +370,9 @@ impl Outbox {
         }
         s.credit -= n;
         let chunk: Vec<u8> = s.pending.drain(..n).collect();
+        if let Some(terminal) = &s.terminal {
+            count(terminal, n);
+        }
         Some(encode(channel, DATA, &chunk))
     }
 }
@@ -348,6 +380,33 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traffic_counts_actual_viewer_data_frames_not_resize_replaced_or_other_streams() {
+        use crate::rpc_stats::{Stats, StatsParams};
+        use serde_json::json;
+        let stats = Stats::default();
+        stats.snapshot(StatsParams { enable: Some(true), reset: false });
+        let mut out = Outbox::default();
+        for channel in [1, 2] {
+            out.open(channel);
+            out.set_terminal(channel, "t7");
+        }
+        out.data(1, b"superseded");
+        out.resize(1, &[80, 0, 24, 0]);
+        out.data(1, &vec![b'a'; CHUNK + 1]);
+        out.data(2, b"other viewer");
+        out.open(3);
+        out.data(3, b"event or exec stream");
+        while out.next_frame_tracked(&stats).is_some() {}
+        let snapshot = serde_json::to_value(stats.snapshot(StatsParams::default())).unwrap();
+        assert_eq!(
+            snapshot["traffic"]["terminal_output"],
+            json!([
+                {"terminal": "t7", "count": 3, "bytes": CHUNK + 1 + b"other viewer".len()}
+            ])
+        );
+    }
 
     #[test]
     fn resize_replaces_stalled_and_partially_sent_paints_atomically() {
