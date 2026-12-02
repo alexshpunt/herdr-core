@@ -175,7 +175,7 @@ methods! { Ctx<'_>;
         "List names and versions of documents matching a literal prefix, in name order. Includes null-valued documents.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots. A doc event has version 0 when the document was deleted.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",

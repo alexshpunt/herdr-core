@@ -426,6 +426,11 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, 0)
 }
 
+pub(crate) fn sync_dir(_path: &Path) -> io::Result<()> {
+    // Windows uses write-through moves to publish directory changes.
+    Ok(())
+}
+
 pub(crate) fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
     move_file(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
 }
