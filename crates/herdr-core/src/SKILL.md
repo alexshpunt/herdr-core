@@ -227,8 +227,9 @@ Documents are grouped by the first component of their name (`ho.inbox` is
 128 prefixes per method share the null prefix. Each group reports up to ten
 callers by call count. Caller identity is the local socket PID (`pid:123`),
 an established remote route (`route:workstation`), or `unknown`. A group
-keeps at most 256 distinct caller identities; `other_calls` counts calls
-outside the reported top ten, including identities beyond that limit.
+ranks the first 256 distinct caller identities it sees in the window. Calls
+from everyone outside the top ten, including untracked identities, still
+contribute to the method totals and `other_calls`.
 
 ## Other machines and files
 
