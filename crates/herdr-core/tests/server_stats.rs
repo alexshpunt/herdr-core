@@ -15,8 +15,8 @@ struct Session {
 }
 
 impl Session {
-    fn new() -> Self {
-        let name = format!("stats-{}", std::process::id());
+    fn new(purpose: &str) -> Self {
+        let name = format!("stats-{purpose}-{}", std::process::id());
         let tmp = std::env::var_os("HC_TEST_TMPDIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/var/tmp") });
@@ -38,6 +38,7 @@ impl Session {
             .env("HOME", &self.root)
             .env("HC_SESSION", &self.name)
             .env("HC_SOCKET", &self.socket)
+            .env("HC_HEARTBEAT_MS", "60000")
             .env("XDG_STATE_HOME", self.root.join("state"))
             .env("XDG_CONFIG_HOME", self.root.join("config"))
             .env("XDG_RUNTIME_DIR", self.root.join("run"))
@@ -116,25 +117,35 @@ impl Connection {
             let frame = wire::encode(0, wire::DATA, request.as_bytes());
             self.stream.get_mut().write_all(&frame).unwrap();
             loop {
-                let mut header = [0; wire::HEADER];
-                self.stream.read_exact(&mut header).unwrap();
-                let (channel, kind, len) = wire::decode_header(&header).unwrap();
-                let mut payload = vec![0; len];
-                self.stream.read_exact(&mut payload).unwrap();
+                let (channel, kind, payload) = self.frame();
                 if (channel, kind) == (0, wire::DATA) {
                     break payload;
                 }
             }
         } else {
             writeln!(self.stream.get_mut(), "{request}").unwrap();
-            let mut line = Vec::new();
-            assert_ne!(self.stream.read_until(b'\n', &mut line).unwrap(), 0);
+            let mut line = self.plain_line();
             line.pop();
             line
         };
         let reply: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(reply["id"], "β", "{reply}");
         (reply, request.len(), payload.len())
+    }
+
+    fn frame(&mut self) -> (u32, u8, Vec<u8>) {
+        let mut header = [0; wire::HEADER];
+        self.stream.read_exact(&mut header).unwrap();
+        let (channel, kind, len) = wire::decode_header(&header).unwrap();
+        let mut payload = vec![0; len];
+        self.stream.read_exact(&mut payload).unwrap();
+        (channel, kind, payload)
+    }
+
+    fn plain_line(&mut self) -> Vec<u8> {
+        let mut line = Vec::new();
+        assert_ne!(self.stream.read_until(b'\n', &mut line).unwrap(), 0);
+        line
     }
 
     fn result(&mut self, method: &str, params: Value) -> Value {
@@ -153,6 +164,7 @@ impl Connection {
 fn assert_empty(snapshot: &Value, enabled: bool) {
     assert_eq!(snapshot["enabled"], enabled);
     assert_eq!(snapshot["methods"], json!([]));
+    assert_eq!(snapshot["traffic"], json!({"events": [], "terminal_output": []}));
 }
 
 fn group<'a>(snapshot: &'a Value, method: &str, prefix: Value) -> &'a Value {
@@ -166,7 +178,7 @@ fn group<'a>(snapshot: &'a Value, method: &str, prefix: Value) -> &'a Value {
 
 #[test]
 fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
-    let mut session = Session::new();
+    let mut session = Session::new("rpc");
     let mut plain = session.start(false);
     let mut peer = session.connect();
     peer.peer();
@@ -258,4 +270,58 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     let mut restarted = session.start(false);
     assert_empty(&restarted.result("server.stats", json!({})), false);
     session.end(&mut restarted, "server.stop");
+}
+
+#[test]
+fn outgoing_traffic_counts_socket_fanout_and_viewer_output_in_the_same_window() {
+    let mut session = Session::new("traffic");
+    let mut rpc = session.start(false);
+    let mut plain = session.connect();
+    let mut peer = session.connect();
+    peer.peer();
+    let filter = json!({"docs": ["stats.traffic"]});
+    plain.result("events.subscribe", filter.clone());
+    let events = peer.result("events.subscribe", filter)["channel"].as_u64().unwrap() as u32;
+
+    assert_empty(&rpc.result("server.stats", json!({"enable": true})), true);
+    rpc.result("doc.set", json!({"name": "stats.traffic", "value": "α", "version": 0}));
+    let plain_line = plain.plain_line();
+    let (channel, kind, peer_line) = peer.frame();
+    assert_eq!((channel, kind), (events, wire::DATA));
+    assert_eq!(plain_line, peer_line);
+    assert_eq!(serde_json::from_slice::<Value>(&plain_line).unwrap()["params"]["type"], "doc");
+
+    #[cfg(unix)]
+    let argv = ["sh", "-c", "exec sleep 60"];
+    #[cfg(windows)]
+    let argv = ["cmd.exe", "/d", "/c", "ping -n 60 127.0.0.1"];
+    let terminal = rpc.result("terminal.run", json!({"argv": argv}))["address"].clone();
+    let viewer = peer.result("terminal.attach", json!({"terminal": terminal, "observe": true, "cols": 80, "rows": 24}));
+    let (channel, kind, paint) = peer.frame();
+    assert_eq!((channel, kind), (viewer["channel"].as_u64().unwrap() as u32, wire::DATA));
+    assert!(!paint.is_empty());
+
+    let frozen = rpc.result("server.stats", json!({"enable": false}));
+    let bytes = plain_line.len() - 1;
+    assert_eq!(
+        frozen["traffic"]["events"],
+        json!([{
+            "kind": "doc", "count": 2, "bytes": bytes * 2,
+            "subscribers": [
+                {"subscriber": format!("pid:{}", std::process::id()), "count": 1, "bytes": bytes},
+                {"subscriber": "route:review-box", "count": 1, "bytes": bytes},
+            ]
+        }])
+    );
+    let streams = frozen["traffic"]["terminal_output"].as_array().unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0]["terminal"], terminal);
+    assert!(streams[0]["count"].as_u64().unwrap() >= 1);
+    assert!(streams[0]["bytes"].as_u64().unwrap() >= paint.len() as u64);
+
+    rpc.result("doc.set", json!({"name": "stats.traffic", "value": "disabled", "version": 1}));
+    assert_ne!(plain.plain_line(), plain_line, "counting off must not stop delivery");
+    assert_eq!(rpc.result("server.stats", json!({})), frozen);
+    assert_empty(&rpc.result("server.stats", json!({"reset": true})), false);
+    session.end(&mut rpc, "server.stop");
 }
