@@ -2769,8 +2769,7 @@
             "type": [
               "array",
               "null"
-            ],
-            "uniqueItems": true
+            ]
           }
         },
         {

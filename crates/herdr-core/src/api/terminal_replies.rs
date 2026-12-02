@@ -16,6 +16,7 @@ pub(super) struct GetParams {
     /// Who is calling; a parent looking at its child has seen its news.
     caller: Option<String>,
     /// Public top-level fields to return. Omit for the full record.
+    #[schemars(with = "Option<Vec<TerminalField>>")]
     fields: Option<BTreeSet<TerminalField>>,
 }
 
