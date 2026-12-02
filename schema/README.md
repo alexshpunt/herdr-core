@@ -243,12 +243,21 @@ Names follow the terminal name rules. Each value is limited to 1 MiB of
 serialized JSON. The methods are API-only, with no CLI verb. Core never
 interprets their contents.
 
-Writes replace one file per document under `docs/`. Startup imports any
-legacy records not yet stored there. The first successful deletion retires
-the old `docs.json` checkpoint instead of rewriting it on each delete. A
-clean stop writes a checkpoint containing only live documents for rollback
-to older cores. Use a clean stop before downgrading. Deletion leaves only a
-shared version floor in `docs-floor.json`, not a per-name tombstone. A
+Writes replace one file per document under `docs/`. On ext4, a power loss
+can roll back an acknowledged `doc.set` to the previous version because
+the write does not sync the directory. This is the same window as in
+fork-30.1 and earlier.
+
+The core loads all documents before serving requests, then copies legacy
+records to `docs/` in the background. Reads, writes and listings use the
+complete store during the copy. A delete waits for the copy, then checks
+its version. If the copy fails, delete returns `unavailable`; resolve the
+disk error and restart to retry the copy.
+
+The first successful deletion retires the old `docs.json` checkpoint.
+Use a clean stop before downgrading: it writes a checkpoint containing
+only live documents for older cores. Deletion leaves only a shared
+version floor in `docs-floor.json`, not a per-name tombstone. A
 broken document file is quarantined with a `.bad` suffix. The core will not
 start if it cannot read the saved version floor: resetting it could accept
 a stale write. Older binaries do not honor that floor; do not rely on
