@@ -255,9 +255,12 @@ pub fn parse_id(local: &str) -> Option<u32> {
     u32::try_from(before.checked_add(rest)? + 1).ok()
 }
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Registry {
     pub next_id: u32,
+    /// The snapshot to which label overlays apply. Absent in older cores.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) label_checkpoint: Option<String>,
     /// The holder these terminals run under.
     pub holder: Option<String>,
     /// Last observed holder PIDs, retained for startup loss diagnostics.
@@ -434,20 +437,26 @@ impl Registry {
         }
     }
 
-    /// Applies `key=value` changes; an empty value removes the key.
-    pub fn label(&mut self, id: u32, changes: &BTreeMap<String, String>) -> Result<(), RpcError> {
+    /// Applies changes and returns the previous record for event filtering.
+    /// An empty value removes the key; setting it on a missing key changes nothing.
+    pub fn label(&mut self, id: u32, changes: &BTreeMap<String, String>) -> Result<Option<Terminal>, RpcError> {
         for key in changes.keys() {
             check_label_key(key)?;
         }
-        let t = self.terminals.get_mut(&id).expect("resolved id");
-        for (k, v) in changes {
-            if v.is_empty() {
-                t.labels.remove(k);
+        let terminal = self.terminals.get_mut(&id).expect("resolved id");
+        let changed = changes.iter().any(|(key, value)| terminal.labels.get(key).map_or("", String::as_str) != value);
+        if !changed {
+            return Ok(None);
+        }
+        let previous = terminal.clone();
+        for (key, value) in changes {
+            if value.is_empty() {
+                terminal.labels.remove(key);
             } else {
-                t.labels.insert(k.clone(), v.clone());
+                terminal.labels.insert(key.clone(), value.clone());
             }
         }
-        Ok(())
+        Ok(Some(previous))
     }
 
     /// Finished terminals past retention, for the caller to remove.

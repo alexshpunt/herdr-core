@@ -17,8 +17,10 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
+mod documents;
 mod finish;
 mod holder_log;
+mod label_store;
 mod persistence;
 use persistence::RegistryWriter;
 
@@ -53,7 +55,7 @@ pub(crate) type WakeReceiver = tokio::sync::watch::Receiver<Option<WakeResult>>;
 #[derive(Default)]
 pub struct State {
     pub reg: Registry,
-    pub docs: std::collections::BTreeMap<String, crate::api::DocGetResult>,
+    pub(crate) docs: documents::Documents,
     pub screens: HashMap<u32, Screen>,
     pub relays: HashMap<u32, Relay>,
     /// One deadline per terminal; image streams replace it instead of spawning timers.
@@ -210,6 +212,8 @@ impl Core {
 
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
+        let labels = label_store::LabelStore::new(&paths.state, reg.label_checkpoint.clone());
+        labels.load(&mut reg)?;
         let sleep_after = crate::config::load(&paths.config)
             .unwrap_or_default()
             .sleep_after
@@ -230,14 +234,7 @@ impl Core {
             }
         }
         crate::resume::prepare_state(&paths.state, &mut reg);
-        let docs_path = paths.state.join("docs.json");
-        let docs = read_state(&docs_path).unwrap_or_else(|e| {
-            let _ = writeln!(io::stderr(), "core: cannot load documents, starting empty: {e}");
-            if let Err(e) = std::fs::rename(&docs_path, paths.state.join("docs.json.bad")) {
-                let _ = writeln!(io::stderr(), "core: cannot quarantine documents: {e}");
-            }
-            Default::default()
-        });
+        let docs = documents::Documents::load(&paths.state)?;
         std::fs::create_dir_all(paths.state.join("screens"))?;
         let machines = read_state(&paths.state.join("machines.json"))?;
         let peers = read_state(&paths.state.join("peers.json"))?;
@@ -248,7 +245,7 @@ impl Core {
             started: Instant::now(),
             stop: Notify::new(),
             restart: Default::default(),
-            registry_writer: RegistryWriter::new(paths.state.join("terminals.json"))?,
+            registry_writer: RegistryWriter::new(labels)?,
             paths,
             state: Mutex::new(State { reg, docs, machines, peers, ..Default::default() }),
             changed: Notify::new(),
@@ -296,8 +293,15 @@ impl Core {
 
     pub fn save(&self, st: &State) {
         self.dirty.store(false, std::sync::atomic::Ordering::SeqCst);
-        let bytes = serde_json::to_vec(&st.reg).expect("registry serializes");
-        self.registry_writer.save(bytes);
+        self.registry_writer.save(st.reg.clone());
+    }
+
+    pub(crate) fn save_labels(&self, st: &State, id: u32) {
+        self.registry_writer.save_labels(id, st.reg.terminals[&id].labels.clone());
+    }
+
+    pub(crate) fn checkpoint_docs(&self) -> io::Result<()> {
+        self.lock().docs.checkpoint(&self.paths.state)
     }
 
     /// Acknowledged mutations wait here without holding the state lock or blocking the executor.
