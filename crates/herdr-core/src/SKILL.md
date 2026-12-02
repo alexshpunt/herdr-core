@@ -216,10 +216,14 @@ at startup; `HC_RPC_STATS=1` opts in for that launch. Counts do not survive a
 restart. Changing the counting window does not restart the core or its terminals.
 
 Each method reports calls, JSON request and reply bytes (without framing), and
-total and maximum elapsed handling time in nanoseconds. Elapsed time includes
-waits; it is not CPU time. Pending calls appear after they finish. The report
-excludes `server.stats`, malformed messages without a method, and framed stream
-traffic. Unknown method names share one group. Notifications contribute zero
+`total_handling_ns` and `max_handling_ns`. These measure wall-clock time, not
+CPU time. A long `terminal.wait` can dominate the total; `events.subscribe`
+counts setup and the initial snapshot, not the lifetime of the subscription.
+Pending calls appear after they finish.
+
+The report excludes `server.stats`, malformed messages without a method,
+outgoing event notifications, and stream traffic such as PTY output. Unknown
+method names share one group. Incoming RPC notifications contribute zero
 reply bytes.
 
 Documents are grouped by the first component of their name (`ho.inbox` is
