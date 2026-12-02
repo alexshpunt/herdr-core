@@ -19,6 +19,8 @@ fn default_sleep_source() -> String {
     "machine".into()
 }
 
+// When a field is saved through `save_facts` or `save_soon`, include it in
+// `runtime::registry_store::TerminalFacts` so it survives without a full checkpoint.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct Terminal {
     /// `t7`: this terminal forever on this core.
