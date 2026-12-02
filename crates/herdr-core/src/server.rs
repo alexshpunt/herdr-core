@@ -410,6 +410,10 @@ async fn read_frames(core: &Arc<Core>, conn: &Arc<Conn>, read: &mut Reader, pid:
                 }
                 let request = serde_json::from_slice::<Value>(&payload).unwrap_or_default();
                 if request["method"] == "$/cancelRequest" {
+                    let _sample = core.rpc_stats.begin("$/cancelRequest", &request, || {
+                        let route = conn.peer_name.get().map(String::as_str);
+                        (rpc_stats::caller(route, pid), payload.len())
+                    });
                     let id = request["params"]["id"].to_string();
                     execs.0.iter().filter(|(of, _)| *of == id).for_each(|(_, exec)| exec.abort());
                     sends.cancel(Some(&id));

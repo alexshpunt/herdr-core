@@ -425,7 +425,12 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                         }
                     }
                     None => line.take_reply(message),
-                    Some("$/cancelRequest") => sends.cancel(Some(&message["params"]["id"].to_string())),
+                    Some(method @ "$/cancelRequest") => {
+                        let _sample = core
+                            .rpc_stats
+                            .begin(method, &message, || (crate::rpc_stats::caller(Some(&m.name), None), payload.len()));
+                        sends.cancel(Some(&message["params"]["id"].to_string()));
+                    }
                     Some(_) => {
                         let cancelled = sends.track(&message);
                         drop(tokio::spawn(crate::server::SEND_CANCELLED.scope(
