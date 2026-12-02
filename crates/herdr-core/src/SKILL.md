@@ -198,6 +198,28 @@ A direct link with chunk support times out per piece. On a multi-hop route,
 a core sending the whole file to a relay applies its machine timeout to that call.
 `hc label <t> key=value` sets labels; `key=` removes a label. A request that leaves the labels unchanged emits no event.
 
+## Request short terminal replies
+
+For RPC clients, `hello.features` advertises `terminal_get_fields` and
+`terminal_label_return_record` separately. Use the corresponding option
+only if the connected core advertises it.
+
+- `terminal.get {"terminal":"t7","fields":["address","pid","state"]}` returns
+  only the requested public fields present in the record. An empty list
+  returns `{}`; an unknown field fails with `invalid_params`.
+- `terminal.label {"terminal":"t7","labels":{"project":"demo"},"return_record":false}`
+  returns `{"address":"t7","changed":true}`. An identical write returns
+  `changed:false`. Labels are saved and events are delivered as usual.
+
+Omit either option to get the full terminal record. Use a qualified terminal
+address such as `workstation/t7` to route either request. A connected core's
+features do not describe the destination: an older destination ignores the
+new option and returns a full record. Clients must accept that reply too.
+
+When polling for terminal state, omit `labels` if you already have them from
+an earlier reply or an event. Selecting `labels` still returns the entire map;
+`herdr.composer.state` alone can account for about 25 KB of a reply.
+
 ## Measure RPC activity
 
 `server.stats` reads or controls the local core's in-memory RPC counters. To
