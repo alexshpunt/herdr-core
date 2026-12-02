@@ -27,6 +27,7 @@ pub mod remote;
 mod restart;
 mod resume;
 pub mod rpc;
+mod rpc_stats;
 pub mod runtime;
 pub mod server;
 mod sleep;

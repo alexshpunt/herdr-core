@@ -126,9 +126,11 @@ impl AsyncListener {
         Ok(AsyncListener(tokio::net::UnixListener::from_std(bound)?))
     }
 
-    pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite)> {
+    pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite, Option<u32>)> {
         let (stream, _) = self.0.accept().await?;
-        Ok(stream.into_split())
+        let pid = stream.peer_cred().ok().and_then(|cred| cred.pid()).and_then(|pid| u32::try_from(pid).ok());
+        let (read, write) = stream.into_split();
+        Ok((read, write, pid))
     }
 }
 

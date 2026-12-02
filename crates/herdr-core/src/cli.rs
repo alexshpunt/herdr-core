@@ -895,6 +895,7 @@ pub const API_ONLY: &[&str] = &[
     "doc.delete",
     "doc.list",
     "server.sleep_settings",
+    "server.stats",
     "terminal.sleep_options",
     "machine.exec_stream",
     "terminal.put_begin",

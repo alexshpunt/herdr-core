@@ -217,7 +217,7 @@ pub fn connect(path: &Path) -> io::Result<Stream> {
 /// everyone read, and names Administrators as owner when elevated). The
 /// integrity label keeps lower processes out: an unelevated program can't
 /// drive an elevated hc.
-fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
+pub(super) fn pipe_security() -> io::Result<*const SECURITY_ATTRIBUTES> {
     use windows_sys::Win32::Security::Authorization::*;
     use windows_sys::Win32::Security::*;
     static MADE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -338,42 +338,6 @@ impl Listener {
         }
         *self.next.lock().unwrap_or_else(|p| p.into_inner()) = Some(new_instance(&self.name, false)?);
         Ok(Stream(Arc::new(pipe)))
-    }
-}
-
-pub type AsyncRead = tokio::io::ReadHalf<tokio::net::windows::named_pipe::NamedPipeServer>;
-pub type AsyncWrite = tokio::io::WriteHalf<tokio::net::windows::named_pipe::NamedPipeServer>;
-
-// Duplex named pipes cannot half-close: read EOF means the client disconnected.
-pub async fn reply_closed(_read: &AsyncRead) {}
-
-/// The core's pipe for clients.
-pub struct AsyncListener {
-    name: PathBuf,
-    next: tokio::net::windows::named_pipe::NamedPipeServer,
-}
-
-impl AsyncListener {
-    /// Pipes are made inside the runtime; this only names it.
-    pub fn bind(path: &Path) -> io::Result<PathBuf> {
-        Ok(path.to_path_buf())
-    }
-
-    pub fn serve(name: PathBuf) -> io::Result<AsyncListener> {
-        let next = Self::create(&name, true)?;
-        Ok(AsyncListener { name, next })
-    }
-
-    fn create(name: &Path, first: bool) -> io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
-        let mut options = tokio::net::windows::named_pipe::ServerOptions::new();
-        options.first_pipe_instance(first).reject_remote_clients(true);
-        unsafe { options.create_with_security_attributes_raw(name, pipe_security()? as *mut c_void) }
-    }
-
-    pub async fn accept(&mut self) -> io::Result<(AsyncRead, AsyncWrite)> {
-        self.next.connect().await?;
-        let connected = std::mem::replace(&mut self.next, Self::create(&self.name, false)?);
-        Ok(tokio::io::split(connected))
     }
 }
 

@@ -117,6 +117,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for Watched<'_, R> {
 #[derive(Default)]
 pub struct Conn {
     outbox: std::sync::Mutex<Outbox>,
+    /// Route name assigned by the core when a framed peer joins.
+    pub(crate) peer_name: std::sync::OnceLock<String>,
     pub wake: tokio::sync::Notify,
     /// The writer put out what was ready: queues may have shrunk (readers that wait for room).
     pub drained: tokio::sync::Notify,
