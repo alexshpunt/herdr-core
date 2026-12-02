@@ -169,7 +169,7 @@ methods! { Ctx<'_>;
         "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null is a stored value. Persists atomically and emits a doc event.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
     "doc.delete" => doc_delete, DocDeleteParams => DocDeleteResult,
-        "Remove an existing document if its version still matches. Emits a doc event with version zero.",
+        "Remove an existing document if its version still matches. Waits for any background migration of legacy documents. Emits a doc event with version zero.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
     "doc.list" => doc_list, DocListParams => DocListResult,
         "List names and versions of documents matching a literal prefix, in name order. Includes null-valued documents.",

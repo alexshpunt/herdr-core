@@ -80,10 +80,14 @@ pub(crate) fn write_atomic_durable(path: &Path, bytes: &[u8]) -> io::Result<()> 
 
 fn write_state_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let tmp = path.with_extension("tmp");
-    let mut file = crate::platform::open_state_temp(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    write_synced_temp(&tmp, bytes)?;
     Ok(tmp)
+}
+
+pub(crate) fn write_synced_temp(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = crate::platform::open_state_temp(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Hex digits in a holder's socket name.
