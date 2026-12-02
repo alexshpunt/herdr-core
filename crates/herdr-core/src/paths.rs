@@ -68,12 +68,26 @@ pub fn read_state<T: serde::de::DeserializeOwned + Default>(path: &Path) -> io::
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let mut file = crate::platform::open_state_temp(&tmp)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
+    let tmp = write_state_temp(path, bytes)?;
     std::fs::rename(tmp, path)
+}
+
+/// Publish state whose rename must reach disk before another file is removed.
+pub(crate) fn write_atomic_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = write_state_temp(path, bytes)?;
+    crate::platform::rename_durable(&tmp, path)
+}
+
+fn write_state_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let tmp = path.with_extension("tmp");
+    write_synced_temp(&tmp, bytes)?;
+    Ok(tmp)
+}
+
+pub(crate) fn write_synced_temp(tmp: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = crate::platform::open_state_temp(tmp)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// Hex digits in a holder's socket name.

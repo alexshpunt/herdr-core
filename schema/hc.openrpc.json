@@ -139,11 +139,40 @@
         },
         "type": "object"
       },
+      "DocDeleteResult": {
+        "properties": {
+          "removed": {
+            "description": "Name of the removed document.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "removed"
+        ],
+        "type": "object"
+      },
+      "DocEntry": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ],
+        "type": "object"
+      },
       "DocGetResult": {
         "properties": {
           "value": true,
           "version": {
-            "description": "Zero when never written. Deletions retain their version.",
+            "description": "Zero if the document is absent.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -152,6 +181,21 @@
         "required": [
           "value",
           "version"
+        ],
+        "type": "object"
+      },
+      "DocListResult": {
+        "properties": {
+          "docs": {
+            "description": "Matching documents in ascending name order.",
+            "items": {
+              "$ref": "#/components/schemas/DocEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "docs"
         ],
         "type": "object"
       },
@@ -4654,7 +4698,7 @@
       }
     },
     {
-      "description": "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
+      "description": "Read an opaque JSON document and its version (zero if absent). Optional on selects another machine.",
       "errors": [
         {
           "code": -32602,
@@ -4718,7 +4762,7 @@
       }
     },
     {
-      "description": "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
+      "description": "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null is a stored value. Persists atomically and emits a doc event.",
       "errors": [
         {
           "code": -32602,
@@ -4784,19 +4828,19 @@
           }
         },
         {
-          "description": "Any JSON value, at most 1 MiB when serialized; null deletes it.",
+          "description": "Any JSON value, at most 1 MiB when serialized; null is stored as a value.",
           "name": "value",
           "required": true,
           "schema": {
-            "description": "Any JSON value, at most 1 MiB when serialized; null deletes it."
+            "description": "Any JSON value, at most 1 MiB when serialized; null is stored as a value."
           }
         },
         {
-          "description": "Current version from doc.get; zero for a name never written.",
+          "description": "Current version from doc.get; zero if the document is absent.",
           "name": "version",
           "required": true,
           "schema": {
-            "description": "Current version from doc.get; zero for a name never written.",
+            "description": "Current version from doc.get; zero if the document is absent.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -4811,7 +4855,160 @@
       }
     },
     {
-      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+      "description": "Remove an existing document if its version still matches. Waits for any background migration of legacy documents. Emits a doc event with version zero.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        },
+        {
+          "code": -32603,
+          "data": {
+            "kind": "internal"
+          },
+          "message": "internal"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        }
+      ],
+      "name": "doc.delete",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Document name, using the terminal name rules.",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "description": "Document name, using the terminal name rules.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Current version of an existing document.",
+          "name": "version",
+          "required": true,
+          "schema": {
+            "description": "Current version of an existing document.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DocDeleteResult"
+        }
+      }
+    },
+    {
+      "description": "List names and versions of documents matching a literal prefix, in name order. Includes null-valued documents.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "needs_update"
+          },
+          "message": "needs_update"
+        }
+      ],
+      "name": "doc.list",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Another machine; omitted for this core.",
+          "name": "on",
+          "required": false,
+          "schema": {
+            "description": "Another machine; omitted for this core.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Literal name prefix; use an empty string to list all documents.",
+          "name": "prefix",
+          "required": true,
+          "schema": {
+            "description": "Literal name prefix; use an empty string to list all documents.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DocListResult"
+        }
+      }
+    },
+    {
+      "description": "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots. A doc event has version 0 when the document was deleted.",
       "errors": [
         {
           "code": -32000,

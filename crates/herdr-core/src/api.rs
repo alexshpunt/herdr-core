@@ -167,13 +167,19 @@ methods! { Ctx<'_>;
         "Edit a text file here or on a machine (`on`): each `old` must be found exactly once in the file as it was, edits must not overlap; all are made or none. Written like file.write.",
         errors ["invalid_params", "edit_failed", "not_found", "not_text", "io", "machine_unknown", "unavailable", "needs_update"];
     "doc.get" => doc_get, DocGetParams => DocGetResult,
-        "Read an opaque JSON document and its version (zero when never written). Optional on selects another machine.",
+        "Read an opaque JSON document and its version (zero if absent). Optional on selects another machine.",
         errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];
     "doc.set" => doc_set, DocSetParams => DocSetResult,
-        "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null deletes the value but retains its version. Persists atomically and emits a doc event.",
+        "Write an opaque JSON document (at most 1 MiB) if its version still matches. Null is a stored value. Persists atomically and emits a doc event.",
         errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
+    "doc.delete" => doc_delete, DocDeleteParams => DocDeleteResult,
+        "Remove an existing document if its version still matches. Waits for any background migration of legacy documents. Emits a doc event with version zero.",
+        errors ["invalid_params", "conflict", "internal", "machine_unknown", "unavailable", "needs_update"];
+    "doc.list" => doc_list, DocListParams => DocListResult,
+        "List names and versions of documents matching a literal prefix, in name order. Includes null-valued documents.",
+        errors ["invalid_params", "machine_unknown", "unavailable", "needs_update"];
     "events.subscribe" => events_subscribe, SubscribeParams => SubscribeResult,
-        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots.",
+        "Snapshot of matching terminals, then every matching fact change in order (created, lost, restarted, slept, waking, woke, wake_failed, keep, finished, removed, status, turn, title, labels, size, doc) as `event` notifications, `heartbeat` every 15 s, and `missed` + fresh snapshot for a subscriber that fell behind. Document-only subscriptions receive empty terminal snapshots. A doc event has version 0 when the document was deleted.",
         errors ["not_found", "machine_unknown"];
     "machine.add" => machine_add, MachineAddParams => crate::machines::Machine,
         "Add another machine: dial it over ssh, check that hc answers there, and keep it under a name.",
