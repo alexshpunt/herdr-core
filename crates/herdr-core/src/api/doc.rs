@@ -30,6 +30,7 @@ pub(super) async fn doc_set(core: Ctx<'_>, p: DocSetParams) -> Result<DocSetResu
 
 pub(super) async fn doc_delete(core: Ctx<'_>, p: DocDeleteParams) -> Result<DocDeleteResult, RpcError> {
     crate::addr::check_name(&p.name)?;
+    core.wait_for_document_import().await?;
     let mut st = core.lock();
     let current = st.docs.get(&p.name).map(|d| d.version);
     if current != Some(p.version) {

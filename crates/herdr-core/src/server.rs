@@ -89,23 +89,28 @@ pub fn serve() -> io::Result<()> {
         tokio::spawn(core.clone().save_when_due());
         tokio::spawn(core.clone().expire_image_answers());
         tokio::spawn(core.clone().auto_sleep());
+        let import = core.start_document_import();
         let term = platform::termination();
         tokio::pin!(term);
-        loop {
+        let result = loop {
             tokio::select! {
-                accepted = listener.accept() => {
-                    let (read, write) = accepted?;
-                    tokio::spawn(connection(core.clone(), read, write));
-                }
-                _ = core.stop.notified() => break,
+                accepted = listener.accept() => match accepted {
+                    Ok((read, write)) => { tokio::spawn(connection(core.clone(), read, write)); }
+                    Err(e) => break Err(e),
+                },
+                _ = core.stop.notified() => break Ok(()),
                 // Keep programs/screens, but only an explicit restart preserves environment.
                 _ = &mut term => {
                     crate::restart::on_sigterm(&core);
-                    break;
+                    break Ok(());
                 }
             }
-        }
+        };
         platform::remove_endpoint(&socket);
+        if let Some(import) = import {
+            import.stop().await;
+        }
+        result?;
         finish(&core).await
     })
 }

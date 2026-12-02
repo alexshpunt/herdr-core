@@ -4682,7 +4682,7 @@
       }
     },
     {
-      "description": "Remove an existing document if its version still matches. Emits a doc event with version zero.",
+      "description": "Remove an existing document if its version still matches. Waits for any background migration of legacy documents. Emits a doc event with version zero.",
       "errors": [
         {
           "code": -32602,
