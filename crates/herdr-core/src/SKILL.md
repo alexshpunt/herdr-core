@@ -190,6 +190,38 @@ A direct link with chunk support times out per piece. On a multi-hop route,
 a core sending the whole file to a relay applies its machine timeout to that call.
 `hc label <t> key=value` sets labels; `key=` removes a label. A request that leaves the labels unchanged emits no event.
 
+## Measure RPC activity
+
+`server.stats` reads or controls the local core's in-memory RPC counters. To
+capture one minute on a running core:
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"server.stats","params":{"enable":true,"reset":true}}' | hc connect
+sleep 60
+printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"server.stats","params":{"enable":false}}' | hc connect
+```
+
+Omit both params to read without changing the window. Disabling freezes the
+counts; enabling after that starts an empty window. `reset: true` clears the
+counts without changing whether counting is enabled. Counting is normally off
+at startup; `HC_RPC_STATS=1` opts in for that launch. Counts do not survive a
+restart. Changing the counting window does not restart the core or its terminals.
+
+Each method reports calls, JSON request and reply bytes (without framing), and
+total and maximum elapsed handling time in nanoseconds. Elapsed time includes
+waits; it is not CPU time. Pending calls appear after they finish. The report
+excludes `server.stats`, malformed messages without a method, and framed stream
+traffic. Unknown method names share one group. Notifications contribute zero
+reply bytes.
+
+Documents are grouped by the first component of their name (`ho.inbox` is
+`ho`), or of the filter for `doc.list`. An absent prefix and overflow beyond
+128 prefixes per method share the null prefix. Each group reports up to ten
+callers by call count. Caller identity is the local socket PID (`pid:123`),
+an established remote route (`route:workstation`), or `unknown`. A group
+keeps at most 256 distinct caller identities; `other_calls` counts calls
+outside the reported top ten, including identities beyond that limit.
+
 ## Other machines and files
 
 Your harness's own file tools touch only the machine you run on. Use hc for
