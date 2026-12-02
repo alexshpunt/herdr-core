@@ -423,13 +423,26 @@ pub fn is_link(metadata: &std::fs::Metadata) -> bool {
 }
 
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, 0)
+}
+
+pub(crate) fn sync_dir(_path: &Path) -> io::Result<()> {
+    // Windows uses write-through moves to publish directory changes.
+    Ok(())
+}
+
+pub(crate) fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
+    move_file(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
+}
+
+fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
     fn full_name(path: &Path) -> io::Result<Vec<u16>> {
         let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
         Ok(wide(std::fs::canonicalize(parent)?.join(name).as_os_str()))
     }
     let (from, to) = (full_name(from)?, full_name(to)?);
-    check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) })
+    check(unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) })
 }
 
 pub fn try_lock(file: &File) -> bool {
