@@ -188,7 +188,7 @@ Use the returned address to wait/read it; don't launch a duplicate.
 `hc put <t> <file>` sends a file beside a terminal and prints its destination.
 A direct link with chunk support times out per piece. On a multi-hop route,
 a core sending the whole file to a relay applies its machine timeout to that call.
-`hc label <t> key=value` adds labels.
+`hc label <t> key=value` sets labels; `key=` removes a label. A request that leaves the labels unchanged emits no event.
 
 ## Other machines and files
 
