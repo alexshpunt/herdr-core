@@ -56,6 +56,28 @@ fn process_observation_follows_the_terminal_to_its_machine() {
     );
     assert_eq!(result["result"]["in_front"], true, "{result}");
 }
+
+#[test]
+fn terminal_reply_options_apply_on_the_destination() {
+    let (remote, local) = with_rohan();
+    let terminal = run(&remote, &["sh", "-c", "exec sleep 300"]);
+    let address = format!("rohan/{terminal}");
+    let mut conn = local.connect();
+    let call = |conn: &mut common::Conn, method, params| conn.call(1, method, params);
+    let label = json!({"terminal": address, "labels": {"project": "test"}, "return_record": false});
+
+    let changed = call(&mut conn, "terminal.label", label.clone());
+    assert_eq!(changed["result"], json!({"address": address, "changed": true}), "{changed}");
+    let unchanged = call(&mut conn, "terminal.label", label);
+    assert_eq!(unchanged["result"], json!({"address": address, "changed": false}), "{unchanged}");
+    let selected = call(&mut conn, "terminal.get", json!({"terminal": address, "fields": ["address", "labels"]}));
+    assert_eq!(selected["result"], json!({"address": address, "labels": {"project": "test"}}), "{selected}");
+    let no_address = call(&mut conn, "terminal.get", json!({"terminal": address, "fields": ["state"]}));
+    assert_eq!(no_address["result"], json!({"state": "live"}), "{no_address}");
+    let unknown = call(&mut conn, "terminal.get", json!({"terminal": address, "fields": ["unknown"]}));
+    assert_eq!(unknown["error"]["data"]["kind"], "invalid_params", "{unknown}");
+}
+
 #[test]
 fn remote_snapshots_follow_sleep_wake_and_sleep_options() {
     let (remote, local) = with_rohan();

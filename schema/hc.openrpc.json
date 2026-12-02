@@ -443,6 +443,17 @@
         ],
         "type": "object"
       },
+      "GetResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Terminal"
+          },
+          {
+            "additionalProperties": true,
+            "type": "object"
+          }
+        ]
+      },
       "HelloResult": {
         "properties": {
           "core": {
@@ -601,6 +612,31 @@
           "turn"
         ],
         "type": "object"
+      },
+      "LabelConfirmation": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "changed"
+        ],
+        "type": "object"
+      },
+      "LabelResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Terminal"
+          },
+          {
+            "$ref": "#/components/schemas/LabelConfirmation"
+          }
+        ]
       },
       "ListResult": {
         "properties": {
@@ -1919,6 +1955,51 @@
         ],
         "type": "object"
       },
+      "TerminalField": {
+        "enum": [
+          "address",
+          "name",
+          "labels",
+          "argv",
+          "cwd",
+          "keep",
+          "recover",
+          "state",
+          "slept_at",
+          "sleep_after",
+          "effective_sleep_after",
+          "sleep_after_source",
+          "hold",
+          "wake_error",
+          "pid",
+          "exit_code",
+          "signal",
+          "reason",
+          "created_ms",
+          "finished_ms",
+          "screen",
+          "cols",
+          "rows",
+          "identity",
+          "status",
+          "status_ms",
+          "records",
+          "turn",
+          "reported",
+          "title",
+          "parent",
+          "notify",
+          "die_with_parent",
+          "rm",
+          "template",
+          "first_message",
+          "submit",
+          "stop",
+          "paste_gap_ms",
+          "foreground"
+        ],
+        "type": "string"
+      },
       "TerminalOutputStats": {
         "properties": {
           "bytes": {
@@ -2637,7 +2718,7 @@
       }
     },
     {
-      "description": "One terminal's facts, including its state and effective sleep timeout.",
+      "description": "One terminal's facts, including its state and effective sleep timeout. With fields, return only those public fields present in the record.",
       "errors": [
         {
           "code": -32000,
@@ -2652,6 +2733,13 @@
             "kind": "machine_unknown"
           },
           "message": "machine_unknown"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
         }
       ],
       "name": "terminal.get",
@@ -2670,6 +2758,21 @@
           }
         },
         {
+          "description": "Public top-level fields to return. Omit for the full record.",
+          "name": "fields",
+          "required": false,
+          "schema": {
+            "description": "Public top-level fields to return. Omit for the full record.",
+            "items": {
+              "$ref": "#/components/schemas/TerminalField"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,
@@ -2682,7 +2785,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/Terminal"
+          "$ref": "#/components/schemas/GetResult"
         }
       }
     },
@@ -3146,7 +3249,7 @@
       }
     },
     {
-      "description": "Set or remove labels (free-form `key=value`, never interpreted).",
+      "description": "Set or remove labels (free-form `key=value`, never interpreted). With return_record false, return only the address and whether labels changed.",
       "errors": [
         {
           "code": -32000,
@@ -3193,6 +3296,18 @@
           }
         },
         {
+          "description": "False returns only the terminal address and whether labels changed.",
+          "name": "return_record",
+          "required": false,
+          "schema": {
+            "description": "False returns only the terminal address and whether labels changed.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "The terminal: `t7`, a name, or `machine/t7`.",
           "name": "terminal",
           "required": true,
@@ -3205,7 +3320,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/Terminal"
+          "$ref": "#/components/schemas/LabelResult"
         }
       }
     },

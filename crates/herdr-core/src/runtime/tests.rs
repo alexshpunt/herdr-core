@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod terminal_replies;
+
 #[tokio::test]
 async fn waking_is_announced_before_waiting_for_a_holder() {
     use crate::events::{Filter, Sink};

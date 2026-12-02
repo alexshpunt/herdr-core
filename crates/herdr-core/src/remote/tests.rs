@@ -95,6 +95,59 @@ async fn a_send_on_an_already_closed_line_fails_without_waiting() {
     }
 }
 
+#[tokio::test]
+async fn a_legacy_destination_can_still_return_the_full_terminal_record() {
+    let root = crate::test_tmp().join(format!("hc-legacy-replies-{}", crate::platform::random_hex()));
+    let paths = Paths {
+        socket: root.join("core.sock"),
+        holder_socket: root.join("holder.sock"),
+        state: root.clone(),
+        config: root.join("config.toml"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, crate::api::CoreInfo { id: "here".into(), name: "here".into() }).unwrap();
+    let machine: Machine = serde_json::from_value(json!({
+        "name": "away", "target": "away", "id": "remote", "host": "away", "version": "old", "session": null
+    }))
+    .unwrap();
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({"features": []}));
+    {
+        let mut st = core.lock();
+        st.lines.insert(machine.id.clone(), LineState::Connected(line.clone()));
+        st.machines.push(machine);
+    }
+    for (method, options) in [
+        ("terminal.get", json!({"fields": ["address"]})),
+        ("terminal.label", json!({"labels": {"project": "test"}, "return_record": false})),
+    ] {
+        let mut request = options.clone();
+        request["terminal"] = json!("away/t7");
+        let (to, params) = route(&core, method, &request).unwrap().unwrap();
+        let mut legacy_record =
+            json!({"address": "t7", "state": "live", "labels": {"project": "test"}, "argv": ["program"]});
+        let (reply, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(forward_to(&core, &to, method, params), async {
+                let frame = rx.recv().await.unwrap();
+                let call: Value = serde_json::from_slice(&frame[wire::HEADER..]).unwrap();
+                assert_eq!(call["method"], method);
+                let mut expected = options;
+                expected["terminal"] = json!("t7");
+                assert_eq!(call["params"], expected);
+                // Old handlers ignore the extra parameters and serialize the full record.
+                line.take_reply(crate::rpc::response(call["id"].clone(), Ok(legacy_record.clone())));
+            })
+        })
+        .await
+        .unwrap();
+        legacy_record["address"] = json!("away/t7");
+        assert_eq!(reply.unwrap(), legacy_record);
+    }
+    core.flush_saved().await.unwrap();
+    drop(core);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn automatic_input_requires_support_at_every_hop() {
     for features in [json!([]), json!(["automatic_input"])] {
