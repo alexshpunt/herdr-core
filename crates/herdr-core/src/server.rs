@@ -196,7 +196,7 @@ fn hostname() -> String {
 async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Writer, pid: Option<u32>) -> io::Result<()> {
     let mut read = BufReader::new(read);
     let mut line = String::new();
-    let plain = std::sync::Mutex::new(None);
+    let plain = api::PlainSubscription { pid, pending: std::sync::Mutex::new(None) };
     let mut ahead = Vec::new(); // what came while an exec ran
     loop {
         line.clear();
@@ -255,7 +255,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
         // terminals ends its own caller before the reply.
         handled.after(&core);
         wrote?;
-        let sub = plain.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let sub = plain.pending.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(sub) = sub {
             return plain_events(&core, sub, read, write).await;
         }
@@ -263,7 +263,7 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
             break;
         }
     }
-    let conn = Arc::new(Conn::default());
+    let conn = Arc::new(Conn::for_peer(pid));
     let mut writer = tokio::spawn(write_frames(core.clone(), conn.clone(), write));
     // Another core dialing in says who it is in its hello.
     let hello: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -319,29 +319,31 @@ async fn plain_events(core: &Arc<Core>, mut sub: api::PlainSub, mut read: Reader
     tick.tick().await;
     let mut ignored = String::new();
     loop {
-        let line = tokio::select! {
+        let (mut kind, mut line) = tokio::select! {
             line = sub.rx.recv() => match line {
-                Some(line) => line,
+                Some(line) => (None, line),
                 None => return Ok(()),
             },
-            _ = tick.tick() => crate::events::heartbeat_line(core.lock().events.seq),
+            _ = tick.tick() => (Some("heartbeat"), crate::events::heartbeat_line(core.lock().events.seq)),
             n = read.read_line(&mut ignored) => {
                 ignored.clear();
                 if n? == 0 { return Ok(()) }
                 continue;
             }
         };
-        let mut lines = vec![line];
         if sub.behind.swap(false, Ordering::SeqCst) {
             while sub.rx.try_recv().is_ok() {}
-            lines = vec![core.missed_line(&sub.filter)];
+            kind = Some("missed");
+            line = core.missed_line(&sub.filter);
         }
-        for line in lines {
-            // A client that stops reading for this long is dropped.
-            match tokio::time::timeout(stuck, write.write_all(line.as_bytes())).await {
-                Ok(result) => result?,
-                Err(_) => return Ok(()),
-            }
+        // A client that stops reading for this long is dropped.
+        match tokio::time::timeout(stuck, write.write_all(line.as_bytes())).await {
+            Ok(result) => result?,
+            Err(_) => return Ok(()),
+        }
+        // Other notifications were already counted when they entered the queue.
+        if let Some(kind) = kind {
+            core.rpc_stats.record_event(|| Some((kind, rpc_stats::caller(None, sub.pid), line.len() - 1)));
         }
     }
 }
@@ -359,8 +361,8 @@ pub fn heartbeat(core: Arc<Core>, conn: Arc<Conn>, channel: u32) {
             // Only into an empty queue: queued events already say it's alive, and a
             // full queue must overflow on an event (which brings `missed`).
             conn.with(|out| {
-                if out.queued(channel) == 0 {
-                    out.data(channel, line.as_bytes());
+                if out.queued(channel) == 0 && out.data(channel, line.as_bytes()) {
+                    crate::events::count_framed(&core.rpc_stats, &conn, out, channel, "heartbeat", &line);
                 }
             });
         }
@@ -373,7 +375,7 @@ async fn write_frames(core: Arc<Core>, conn: Arc<Conn>, mut write: Writer) -> io
         conn.wake.notified().await;
         core.prepare_repaints(&conn);
         loop {
-            let next = conn.outbox().next_frame();
+            let next = conn.outbox().next_frame_tracked(&core.rpc_stats);
             match next {
                 Some(frame) => write.write_all(&frame).await?,
                 None => break,
@@ -552,7 +554,7 @@ impl Handled {
 async fn handle(
     core: &Arc<Core>,
     conn: Option<&Arc<Conn>>,
-    plain: Option<&std::sync::Mutex<Option<api::PlainSub>>>,
+    plain: Option<&api::PlainSubscription>,
     pid: Option<u32>,
     message: &[u8],
 ) -> Handled {

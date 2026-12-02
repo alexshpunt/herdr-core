@@ -56,7 +56,7 @@ pub struct Call<'a> {
     /// The framed connection, if any.
     pub conn: Option<&'a Arc<crate::wire::Conn>>,
     /// Where a plain connection receives its subscription.
-    pub plain: Option<&'a std::sync::Mutex<Option<PlainSub>>>,
+    pub plain: Option<&'a PlainSubscription>,
 }
 
 impl std::ops::Deref for Call<'_> {
@@ -767,9 +767,9 @@ async fn events_subscribe(core: Ctx<'_>, p: SubscribeParams) -> Result<Subscribe
         (None, Some(slot)) => {
             let (tx, rx) = tokio::sync::mpsc::channel(crate::events::PLAIN_QUEUE);
             let behind = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                Some(PlainSub { rx, behind: behind.clone(), filter: filter.clone() });
-            (Sink::Plain { tx, behind }, None)
+            *slot.pending.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(PlainSub { rx, behind: behind.clone(), filter: filter.clone(), pid: slot.pid });
+            (Sink::Plain { tx, behind, pid: slot.pid }, None)
         }
         (None, None) => return Err(RpcError::internal("no connection to deliver events on")),
     };

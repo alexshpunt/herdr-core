@@ -1,4 +1,4 @@
-//! Opt-in RPC accounting. A sample can finish only in the window it started in.
+//! Opt-in RPC and outgoing traffic accounting, scoped to one counting window.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -8,11 +8,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
+#[cfg(test)]
+mod traffic_tests;
+
 pub(crate) const ENV: &str = "HC_RPC_STATS";
 const METHOD: &str = "server.stats";
 const MAX_DOC_PREFIXES: usize = 128;
 const MAX_CALLERS: usize = 256;
 const TOP_CALLERS: usize = 10;
+const MAX_EVENT_TYPES: usize = 64;
+const MAX_TERMINALS: usize = 1024;
+const MAX_TRAFFIC_KEY_BYTES: usize = 128;
 
 #[derive(Default, Deserialize, JsonSchema)]
 pub(crate) struct StatsParams {
@@ -27,6 +33,8 @@ pub(crate) struct StatsParams {
 pub(crate) struct StatsResult {
     enabled: bool,
     methods: Vec<MethodStats>,
+    /// Outgoing event notifications and terminal viewer DATA; not CPU measurements.
+    traffic: TrafficStats,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -78,14 +86,128 @@ struct Bucket {
     callers: BTreeMap<String, Counters>,
 }
 
+#[derive(Clone, Copy, Default, Serialize, JsonSchema)]
+struct Volume {
+    count: u64,
+    bytes: u64,
+}
+
+impl Volume {
+    fn add(&mut self, bytes: usize) {
+        self.count = self.count.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes as u64);
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+struct TrafficStats {
+    /// Notifications queued or written, grouped by type. Bytes are JSON only, without LF.
+    events: Vec<EventStats>,
+    /// DATA frames handed to the socket writer, including first paint and repaint, per terminal address.
+    /// Bytes are payload only; fanout to different viewers counts separately.
+    terminal_output: Vec<TerminalOutputStats>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct EventStats {
+    /// Event type, or `heartbeat` or `missed`. Null groups keys past the limit (64 types, 128 bytes per key).
+    kind: Option<String>,
+    #[serde(flatten)]
+    volume: Volume,
+    /// First 256 socket identities for this type, plus an overflow row for excess or oversized keys.
+    subscribers: Vec<SubscriberStats>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SubscriberStats {
+    /// Socket peer PID (pid:N), established peer (route:NAME), unknown, or null for overflow.
+    subscriber: Option<String>,
+    #[serde(flatten)]
+    volume: Volume,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct TerminalOutputStats {
+    /// Terminal address. Null groups keys past the limit (1024 addresses, 128 bytes per key).
+    terminal: Option<String>,
+    #[serde(flatten)]
+    volume: Volume,
+}
+
+struct Bounded<V> {
+    named: BTreeMap<String, V>,
+    other: Option<V>,
+}
+
+impl<V> Default for Bounded<V> {
+    fn default() -> Self {
+        Self { named: BTreeMap::new(), other: None }
+    }
+}
+
+impl<V: Default> Bounded<V> {
+    fn get(&mut self, key: &str, limit: usize) -> &mut V {
+        if self.named.contains_key(key) {
+            self.named.get_mut(key).expect("known key")
+        } else if key.len() <= MAX_TRAFFIC_KEY_BYTES && self.named.len() < limit {
+            self.named.entry(key.into()).or_default()
+        } else {
+            self.other.get_or_insert_with(V::default)
+        }
+    }
+
+    fn rows(&self) -> impl Iterator<Item = (Option<String>, &V)> {
+        self.named.iter().map(|(key, value)| (Some(key.clone()), value)).chain(self.other.iter().map(|v| (None, v)))
+    }
+}
+
+#[derive(Default)]
+struct EventBucket {
+    volume: Volume,
+    subscribers: Bounded<Volume>,
+}
+
+#[derive(Default)]
+struct Traffic {
+    events: Bounded<EventBucket>,
+    terminal_output: Bounded<Volume>,
+}
+
+impl Traffic {
+    fn snapshot(&self) -> TrafficStats {
+        let events = self
+            .events
+            .rows()
+            .map(|(kind, bucket)| EventStats {
+                kind,
+                volume: bucket.volume,
+                subscribers: bucket
+                    .subscribers
+                    .rows()
+                    .map(|(subscriber, &volume)| SubscriberStats { subscriber, volume })
+                    .collect(),
+            })
+            .collect();
+        let terminal_output =
+            self.terminal_output.rows().map(|(terminal, &volume)| TerminalOutputStats { terminal, volume }).collect();
+        TrafficStats { events, terminal_output }
+    }
+}
+
+#[derive(Default)]
+struct Window {
+    groups: Groups,
+    traffic: Traffic,
+}
+
 type Groups = BTreeMap<&'static str, BTreeMap<Option<String>, Bucket>>;
 
 #[derive(Default)]
 pub(crate) struct Stats {
     // Odd epochs count, even epochs do not. Control changes advance the epoch
-    // under the groups lock, so a call finishing after reset cannot repopulate it.
+    // under the window lock, so a call finishing after reset cannot repopulate it.
     epoch: AtomicU64,
-    groups: Mutex<Groups>,
+    window: Mutex<Window>,
 }
 
 pub(crate) struct Sample<'a> {
@@ -146,24 +268,54 @@ impl Stats {
         })
     }
 
+    #[inline]
+    fn record_traffic(&self, count: impl FnOnce(&mut Traffic)) {
+        let epoch = self.epoch.load(Relaxed);
+        if epoch & 1 == 0 {
+            return;
+        }
+        let mut window = self.window.lock().unwrap_or_else(|p| p.into_inner());
+        if self.epoch.load(Relaxed) == epoch {
+            count(&mut window.traffic);
+        }
+    }
+
+    pub(crate) fn record_event<'a>(&self, source: impl FnOnce() -> Option<(&'a str, String, usize)>) {
+        self.record_traffic(|traffic| {
+            let Some((kind, subscriber, json_bytes)) = source() else { return };
+            let bucket = traffic.events.get(kind, MAX_EVENT_TYPES);
+            bucket.volume.add(json_bytes);
+            bucket.subscribers.get(&subscriber, MAX_CALLERS).add(json_bytes);
+        });
+    }
+
+    pub(crate) fn record_output<'a>(&self, source: impl FnOnce() -> Option<(&'a str, usize)>) {
+        self.record_traffic(|traffic| {
+            if let Some((terminal, bytes)) = source() {
+                traffic.terminal_output.get(terminal, MAX_TERMINALS).add(bytes);
+            }
+        });
+    }
+
     pub(crate) fn snapshot(&self, params: StatsParams) -> StatsResult {
-        let mut groups = self.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut window = self.window.lock().unwrap_or_else(|p| p.into_inner());
         let epoch = self.epoch.load(Relaxed);
         let was_enabled = epoch & 1 == 1;
         let enabled = params.enable.unwrap_or(was_enabled);
         if params.reset || (enabled && !was_enabled) {
-            groups.clear();
+            *window = Window::default();
         }
         if enabled != was_enabled || params.reset {
             self.epoch.store(epoch.wrapping_add(if enabled != was_enabled { 1 } else { 2 }), Relaxed);
         }
-        let methods = groups
+        let methods = window
+            .groups
             .iter()
             .flat_map(|(&method, prefixes)| {
                 prefixes.iter().map(move |(prefix, bucket)| bucket.snapshot(method, prefix.clone()))
             })
             .collect();
-        StatsResult { enabled, methods }
+        StatsResult { enabled, methods, traffic: window.traffic.snapshot() }
     }
 }
 
@@ -198,11 +350,11 @@ impl Sample<'_> {
 impl Drop for Sample<'_> {
     fn drop(&mut self) {
         let ns = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-        let mut groups = self.stats.groups.lock().unwrap_or_else(|p| p.into_inner());
+        let mut window = self.stats.window.lock().unwrap_or_else(|p| p.into_inner());
         if self.stats.epoch.load(Relaxed) != self.epoch {
             return;
         }
-        let prefixes = groups.entry(self.method).or_default();
+        let prefixes = window.groups.entry(self.method).or_default();
         let prefix = self.doc_prefix.map(str::to_owned);
         let known = prefixes.contains_key(&prefix);
         let named_prefixes = prefixes.len() - usize::from(prefixes.contains_key(&None));

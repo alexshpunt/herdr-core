@@ -99,6 +99,7 @@ pub enum Sink {
     Plain {
         tx: mpsc::Sender<String>,
         behind: Arc<AtomicBool>,
+        pid: Option<u32>,
     },
     /// The core's own waits: every event, unbounded (they live for one call).
     Waiter(mpsc::UnboundedSender<Value>),
@@ -111,6 +112,39 @@ pub(crate) struct Sub {
 
 fn notification(method: &str, params: Value) -> String {
     format!("{}\n", json!({"jsonrpc": "2.0", "method": method, "params": params}))
+}
+
+fn queue_plain(
+    stats: &crate::rpc_stats::Stats,
+    tx: &mpsc::Sender<String>,
+    behind: &AtomicBool,
+    pid: Option<u32>,
+    kind: &str,
+    line: String,
+) -> bool {
+    match tx.try_reserve() {
+        Ok(slot) => {
+            stats.record_event(|| Some((kind, crate::rpc_stats::caller(None, pid), line.len() - 1)));
+            slot.send(line);
+            true
+        }
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            behind.store(true, Ordering::SeqCst);
+            true
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
+pub(crate) fn count_framed(
+    stats: &crate::rpc_stats::Stats,
+    conn: &Conn,
+    out: &crate::wire::Outbox,
+    channel: u32,
+    kind: &str,
+    line: &str,
+) {
+    stats.record_event(|| out.has_stream(channel).then(|| (kind, conn.subscriber(), line.len() - 1)));
 }
 
 impl Core {
@@ -171,7 +205,7 @@ impl Core {
     /// concerns: `record` is it now (or as it was, when removed), `was` before.
     pub fn deliver(&self, st: &mut State, kind: &str, address: &str, data: Value, record: &Value, was: Option<&Value>) {
         let params = json!({"type": kind, "terminal": address, "data": data});
-        self.deliver_event(st, params, Target::Terminal { record, was });
+        self.deliver_event(st, kind, params, Target::Terminal { record, was });
     }
 
     /// Documents concern the subscribers that named them, every subscriber while
@@ -181,10 +215,10 @@ impl Core {
         if let Some(machine) = machine {
             params["machine"] = machine.into();
         }
-        self.deliver_event(st, params, Target::Doc { name });
+        self.deliver_event(st, "doc", params, Target::Doc { name });
     }
 
-    fn deliver_event(&self, st: &mut State, mut params: Value, target: Target<'_>) {
+    fn deliver_event(&self, st: &mut State, kind: &str, mut params: Value, target: Target<'_>) {
         st.events.seq += 1;
         params["seq"] = st.events.seq.into();
         let afar = params["machine"].is_string() || params["terminal"].as_str().is_some_and(|a| a.contains('/'));
@@ -220,20 +254,18 @@ impl Core {
                 Sink::Framed { conn, channel } => {
                     let fresh = || notification("missed", self.snapshot(st, &sub.filter));
                     conn.with(|out| {
-                        if !out.data_lines(*channel, line.as_bytes()) {
-                            out.data(*channel, fresh().as_bytes());
+                        if out.data_lines(*channel, line.as_bytes()) {
+                            count_framed(&self.rpc_stats, conn, out, *channel, kind, &line);
+                        } else {
+                            let line = fresh();
+                            if out.data(*channel, line.as_bytes()) {
+                                count_framed(&self.rpc_stats, conn, out, *channel, "missed", &line);
+                            }
                         }
                     });
                     true
                 }
-                Sink::Plain { tx, behind } => match tx.try_send(line) {
-                    Ok(()) => true,
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        behind.store(true, Ordering::SeqCst);
-                        true
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => false,
-                },
+                Sink::Plain { tx, behind, pid } => queue_plain(&self.rpc_stats, tx, behind, *pid, kind, line),
                 Sink::Waiter(tx) => tx.send(params.clone()).is_ok(),
             }
         });
@@ -253,20 +285,13 @@ impl Core {
             match &sub.sink {
                 Sink::Framed { conn, channel } => {
                     conn.with(|out| {
-                        if !out.data_lines(*channel, line.as_bytes()) {
-                            out.data(*channel, line.as_bytes());
+                        if out.data_lines(*channel, line.as_bytes()) || out.data(*channel, line.as_bytes()) {
+                            count_framed(&self.rpc_stats, conn, out, *channel, "missed", &line);
                         }
                     });
                     true
                 }
-                Sink::Plain { tx, behind } => match tx.try_send(line) {
-                    Ok(()) => true,
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        behind.store(true, Ordering::SeqCst);
-                        true
-                    }
-                    Err(mpsc::error::TrySendError::Closed(_)) => false,
-                },
+                Sink::Plain { tx, behind, pid } => queue_plain(&self.rpc_stats, tx, behind, *pid, "missed", line),
                 Sink::Waiter(_) => true,
             }
         });

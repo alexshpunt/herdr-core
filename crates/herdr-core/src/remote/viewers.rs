@@ -175,7 +175,11 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
             conn.outbox().set_relayed(here, true);
             core.lock().relayed.insert((conn_key(conn), here), viewer);
             r["channel"] = here.into();
-            Ok(localize(core, &m.name, &[], r))
+            let reply = localize(core, &m.name, &[], r);
+            if let Some(address) = reply["terminal"]["address"].as_str() {
+                conn.outbox().set_terminal(here, address);
+            }
+            Ok(reply)
         }
         Err(e) => {
             conn.with(|out| out.close(here, b""));
