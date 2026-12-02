@@ -118,18 +118,20 @@ fn deletion_forgets_the_name_but_never_reuses_its_old_version() {
     s.json(&["server", "start"]);
     let mut c = s.connect();
     c.call(1, "doc.set", json!({"name": "app", "value": "first", "version": 0}));
-    let old = c.call(2, "doc.set", json!({"name": "app", "value": "second", "version": 1}))["result"]["version"]
-        .as_u64()
-        .unwrap();
+    let second = c.call(2, "doc.set", json!({"name": "app", "value": "second", "version": 1}));
+    let overlay_version = second["result"]["version"].as_u64().unwrap();
 
-    // Put app in both the per-name store and the legacy rollback checkpoint.
+    // An older release can update only the checkpoint, leaving a stale per-name file.
     s.json(&["server", "stop"]);
     let state = s.root.join("state/herdr-core/test");
-    let checkpoint =
-        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(state.join("docs.json")).unwrap()).unwrap();
-    assert_eq!(checkpoint()["app"]["version"], old);
+    let checkpoint_path = state.join("docs.json");
+    let checkpoint = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&checkpoint_path).unwrap()).unwrap();
+    assert_eq!(checkpoint()["app"]["version"], overlay_version);
+    let old = overlay_version + 1;
+    let latest = json!({"value": "checkpoint", "version": old});
+    std::fs::write(&checkpoint_path, json!({"app": latest}).to_string()).unwrap();
     let path = state.join("docs/doc-app.json");
-    assert!(path.is_file());
+    let overlay = std::fs::read(&path).unwrap();
 
     let server = s.json(&["server", "start"]);
     let blocked = state.join("docs-floor.tmp");
@@ -145,7 +147,19 @@ fn deletion_forgets_the_name_but_never_reuses_its_old_version() {
     assert!(path.is_file());
     assert_eq!(checkpoint()["app"]["version"], old);
     std::fs::remove_dir(blocked).unwrap();
-    assert_eq!(c.call(4, "doc.delete", json!({"name": "app", "version": old}))["result"], json!({"removed": "app"}));
+
+    // A failed retirement must not prune the newer checkpoint and leave the stale file as the only copy.
+    let retired = state.join("docs/.retired");
+    std::fs::create_dir(&retired).unwrap();
+    let deletion = json!({"name": "app", "version": old});
+    let blocked_delete = c.call(4, "doc.delete", deletion.clone());
+    assert_eq!(blocked_delete["error"]["data"]["kind"], "internal", "{blocked_delete}");
+    assert!(path.is_file());
+    assert_eq!(checkpoint()["app"], latest);
+    assert_eq!(c.call(5, "doc.get", json!({"name": "app"}))["result"], latest);
+    std::fs::remove_dir(&retired).unwrap();
+
+    assert_eq!(c.call(4, "doc.delete", deletion)["result"], json!({"removed": "app"}));
     assert_eq!(std::fs::read_dir(state.join("docs")).unwrap().count(), 0, "no per-name tombstones");
     assert!(!path.exists());
     assert!(checkpoint().get("app").is_none());
@@ -158,7 +172,10 @@ fn deletion_forgets_the_name_but_never_reuses_its_old_version() {
     let pid = server["pid"].as_i64().unwrap() as libc::pid_t;
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     wait_until("core socket closed after kill", || !s.connect_ok());
+    // Simulate a process that died after the durable move but before scratch cleanup.
+    std::fs::write(&retired, overlay).unwrap();
     s.json(&["server", "start"]);
+    assert!(!retired.exists(), "startup collects interrupted retirement");
     let mut c = s.connect();
     assert_eq!(c.call(8, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 0}));
     let created = c.call(9, "doc.set", json!({"name": "app", "value": "new", "version": 0}));

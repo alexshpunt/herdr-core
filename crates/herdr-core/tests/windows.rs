@@ -213,7 +213,10 @@ fn document_deletion_replaces_the_checkpoint_and_preserves_the_version_floor() {
     s.json(&["server", "stop"]);
 
     s.json(&["server", "start"]);
+    let retired = state.join("docs/.retired");
+    std::fs::write(&retired, r#"{"value":null,"version":1}"#).unwrap();
     assert_eq!(delete(1).unwrap(), json!({"removed": "app"}));
+    assert!(!retired.exists());
     assert_eq!(call("doc.list", json!({"prefix": ""})).unwrap(), json!({"docs": []}));
     assert!(!state.join("docs/doc-app.json").exists());
     let checkpoint: Value = serde_json::from_slice(&std::fs::read(state.join("docs.json")).unwrap()).unwrap();
