@@ -882,8 +882,9 @@ impl Core {
                     t.program_started_ms = Some(now_ms());
                     t.activity_ms = now_ms();
                     t.reason = None;
+                    let wake_attempt_id = t.wake_attempt_id.take();
                     let started = t.clone();
-                    self.emit(st, "woke", id, serde_json::json!({"pid": pid}));
+                    self.emit(st, "woke", id, serde_json::json!({"pid": pid, "wake_attempt_id": wake_attempt_id}));
                     let _ = self.jobs.send(crate::notes::Job::Notes(id));
                     st.last_output.remove(&id);
                     for v in st.viewers.remove(&id).unwrap_or_default() {
@@ -897,7 +898,8 @@ impl Core {
                     t.holder = None;
                     t.wake_error = Some(reason.clone());
                     t.resume = None;
-                    self.emit(st, "wake_failed", id, serde_json::json!({"reason": reason}));
+                    let data = serde_json::json!({"reason": reason, "wake_attempt_id": t.wake_attempt_id});
+                    self.emit(st, "wake_failed", id, data);
                     Err(crate::rpc::RpcError::new("spawn_failed", reason, "check the recovery command"))
                 }
             };

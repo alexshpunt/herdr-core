@@ -407,13 +407,13 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   (e.g. `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`) and drop it with
   `--no-recover` when it quits on purpose. `--off` forgets it too. Every API
   client can read it: keep secrets out.
-- Kept terminals with a recovery command sleep after 900 seconds without input,
-  output or status changes. Only idle, done or unreported terminals with no
-  live children and no hold can sleep. `hc sleep <t>` requests sleep now;
-  `hc wake <t>` starts the recovery command in the same terminal. `hc send`
-  wakes first and waits for readiness. `hc read` and attach show the frozen
-  screen while asleep; input is refused. Sleep survives core restart and is
-  not a loss. Streams end on sleep and wake; reattach after `woke`.
+- Idle, done, or unreported kept terminals with recovery, no live child and
+  no hold sleep after 900 seconds of inactivity. `hc sleep <t>` sleeps now;
+  input is refused and reads show the frozen screen. `hc wake <t>` runs recovery;
+  `hc send` wakes first. Sleep persists; reattach after `woke`.
+  `wake_attempt_id` identifies the current or last failed attempt across
+  concurrent requests and restarts. It clears on success; `waking`, `woke`
+  and `wake_failed` carry the ID. Older cores can omit it.
 - The API `server.sleep_settings` reads `sleep_after` in seconds; pass
   `sleep_after` to change the machine default (0 disables automatic sleep),
   and optional `on` for another machine. `terminal.sleep_options` sets a

@@ -105,12 +105,15 @@ fn remote_snapshots_follow_sleep_wake_and_sleep_options() {
     assert_eq!(mirrored["recover"], asleep["recover"]);
 
     assert_eq!(local.err(&["wake", &address]).1["error"]["kind"], "spawn_failed");
-    event("waking");
+    let waking_event = event("waking");
     let failure = event("wake_failed");
     let mirrored = snapshot();
     assert_eq!(mirrored["state"], "asleep");
     assert!(mirrored["wake_error"].is_string());
     assert_eq!(mirrored["wake_error"], failure["reason"]);
+    let failed_attempt = mirrored["wake_attempt_id"].as_str().expect("mirrored failed attempt");
+    assert_eq!(waking_event["wake_attempt_id"], failed_attempt);
+    assert_eq!(failure["wake_attempt_id"], failed_attempt);
 
     std::fs::write(&recovery, "#!/bin/sh\necho after-wake\nexec sleep 100\n").unwrap();
     std::fs::set_permissions(&recovery, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -136,10 +139,15 @@ fn remote_snapshots_follow_sleep_wake_and_sleep_options() {
     assert!(waking["wake_error"].is_null());
     assert!(waking["pid"].is_null());
     assert_eq!(woke["pid"], awake["pid"]);
+    let started_attempt = waking["wake_attempt_id"].as_str().expect("mirrored pending attempt");
+    assert_ne!(started_attempt, failed_attempt);
+    assert_eq!(woke["wake_attempt_id"], started_attempt);
+    assert!(awake["wake_attempt_id"].is_null());
     let mirrored = snapshot();
     assert_eq!(mirrored["state"], "live");
     assert_eq!(mirrored["slept_at"], asleep["slept_at"]);
     assert!(mirrored["wake_error"].is_null());
+    assert!(mirrored["wake_attempt_id"].is_null());
     let new_pid = mirrored["pid"].as_u64().unwrap();
     assert_ne!(new_pid, old_pid);
     assert_eq!(mirrored["pid"], awake["pid"]);

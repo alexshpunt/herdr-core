@@ -1334,6 +1334,13 @@
             ],
             "description": "With `wait`: how the wait ended (exit, a status, or timeout: still running)."
           },
+          "wake_attempt_id": {
+            "description": "Opaque ID of the in-progress wake or the last failed wake, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "wake_error": {
             "default": null,
             "description": "Why the last wake attempt failed, if any.",
@@ -1933,6 +1940,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "wake_attempt_id": {
+            "description": "Opaque ID of the in-progress wake or the last failed wake, if any.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "wake_error": {
             "default": null,
             "description": "Why the last wake attempt failed, if any.",
@@ -1971,6 +1985,7 @@
           "sleep_after_source",
           "hold",
           "wake_error",
+          "wake_attempt_id",
           "pid",
           "exit_code",
           "signal",

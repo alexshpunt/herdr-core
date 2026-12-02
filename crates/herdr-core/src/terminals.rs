@@ -69,6 +69,9 @@ pub struct Terminal {
     /// Why the last wake attempt failed, if any.
     #[serde(default)]
     pub wake_error: Option<String>,
+    /// Opaque ID of the in-progress wake or the last failed wake, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_attempt_id: Option<String>,
     /// Last input, output or status change, milliseconds since the epoch.
     #[serde(default)]
     pub activity_ms: u64,
@@ -339,6 +342,7 @@ impl Registry {
                 sleep_after_source: default_sleep_source(),
                 hold: false,
                 wake_error: None,
+                wake_attempt_id: None,
                 activity_ms: now_ms,
                 sleeping: false,
                 pid: None,

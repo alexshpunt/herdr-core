@@ -154,6 +154,62 @@ fn a_send_wakes_the_terminal_and_delivers_the_message() {
     assert_eq!(get(&s, &t)["state"], "live");
 }
 
+#[tokio::test]
+async fn overlapping_wakes_share_an_attempt_that_survives_interrupted_startup() {
+    use herdr_core::{api, paths::Paths, runtime::Core, terminals::NewTerminal};
+    use serde_json::json;
+    use std::{
+        future::Future,
+        task::{Context, Waker},
+    };
+
+    let s = Session::new();
+    let paths = Paths {
+        state: s.root.join("unit-state"),
+        config: s.root.join("sleep-config.toml"),
+        socket: s.root.join("unit-run/core.sock"),
+        holder_socket: s.root.join("unit-run/holder.sock"),
+    };
+    paths.create_dirs().unwrap();
+    let core = Core::start(paths, api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let id = core.lock().reg.create(NewTerminal { argv: vec!["sh".into()], ..Default::default() }, 1).unwrap();
+    let terminal = {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get_mut(&id).unwrap();
+        t.state = "asleep".into();
+        t.address.clone()
+    };
+    let call = api::Call { core: &core, conn: None, plain: None };
+    let params = json!({"terminal": terminal});
+    let mut first = std::pin::pin!(api::dispatch(&call, "terminal.wake", params.clone()));
+    let mut second = std::pin::pin!(api::dispatch(&call, "terminal.wake", params));
+    let attempt = || core.lock().reg.terminals[&id].wake_attempt_id.clone().expect("pending wake attempt");
+
+    // Poll both RPCs on this thread before the scheduled holder launch can run.
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    let first_attempt = attempt();
+    assert!(second.as_mut().poll(&mut cx).is_pending());
+    assert_eq!(attempt(), first_attempt);
+
+    let restarted = Paths {
+        state: s.root.join("restarted-state"),
+        config: s.root.join("sleep-config.toml"),
+        socket: s.root.join("restarted-run/core.sock"),
+        holder_socket: s.root.join("restarted-run/holder.sock"),
+    };
+    restarted.create_dirs().unwrap();
+    // Load the checkpoint that a broker interrupted during this wake would see.
+    let saved = serde_json::to_vec(&core.lock().reg).unwrap();
+    std::fs::write(restarted.state.join("terminals.json"), saved).unwrap();
+    let restarted = Core::start(restarted, api::CoreInfo { id: "test".into(), name: "test".into() }).unwrap();
+    let st = restarted.lock();
+    let record = &st.reg.terminals[&id];
+    assert_eq!(record.state, "asleep");
+    assert_eq!(record.wake_error.as_deref(), Some("core restarted during wake"));
+    assert_eq!(record.wake_attempt_id.as_deref(), Some(first_attempt.as_str()));
+}
+
 #[test]
 fn failed_wake_leaves_the_screen_and_reports_the_error() {
     let s = Session::new();
@@ -162,16 +218,32 @@ fn failed_wake_leaves_the_screen_and_reports_the_error() {
     wait_until("initial output", || text(&s, &t).contains("frozen-screen"));
     let mut events = s.connect();
     events.call(1, "events.subscribe", serde_json::json!({"terminal": t}));
-    s.json(&["sleep", &t]);
-    assert_eq!(s.err(&["wake", &t]).1["error"]["kind"], "spawn_failed");
-    let r = get(&s, &t);
-    assert_eq!(r["state"], "asleep");
-    assert!(r["wake_error"].is_string());
-    assert!(text(&s, &t).contains("frozen-screen"));
-    next_event(&mut events, |e| e["params"]["type"] == "waking");
-    let failure = next_event(&mut events, |e| e["params"]["type"] == "wake_failed");
-    assert!(failure["params"]["data"]["reason"].is_string());
+    let slept = s.json(&["sleep", &t]);
+    assert!(slept["wake_attempt_id"].is_null());
+    let fail = |events: &mut common::Conn| {
+        assert_eq!(s.err(&["wake", &t]).1["error"]["kind"], "spawn_failed");
+        let record = get(&s, &t);
+        assert_eq!(record["state"], "asleep");
+        assert_eq!(record["slept_at"], slept["slept_at"]);
+        assert!(record["wake_error"].is_string());
+        assert!(text(&s, &t).contains("frozen-screen"));
+        let waking = next_event(events, |e| e["params"]["type"] == "waking");
+        let failure = next_event(events, |e| e["params"]["type"] == "wake_failed");
+        let attempt = &record["wake_attempt_id"];
+        assert!(attempt.as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(waking["params"]["data"]["wake_attempt_id"], *attempt);
+        assert_eq!(failure["params"]["data"]["wake_attempt_id"], *attempt);
+        assert_eq!(failure["params"]["data"]["reason"], record["wake_error"]);
+        record
+    };
+    let first = fail(&mut events);
+    let second = fail(&mut events);
+    assert_eq!(first["wake_error"], second["wake_error"]);
+    assert_ne!(first["wake_attempt_id"], second["wake_attempt_id"]);
+    s.json(&["server", "restart"]);
+    assert_eq!(get(&s, &t)["wake_attempt_id"], second["wake_attempt_id"]);
 }
+
 #[test]
 fn asleep_attach_reports_state_and_frozen_screen_and_refuses_input() {
     use common::framed::{Framed, Viewer};

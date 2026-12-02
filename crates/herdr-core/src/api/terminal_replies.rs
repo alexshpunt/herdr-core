@@ -68,6 +68,7 @@ terminal_fields! {
     SleepAfterSource: sleep_after_source,
     Hold: hold,
     WakeError: wake_error,
+    WakeAttemptId: wake_attempt_id unless Option::is_none,
     Pid: pid,
     ExitCode: exit_code,
     Signal: signal,
