@@ -103,6 +103,57 @@ fn filters_pick_terminals_by_address_or_label() {
 }
 
 #[test]
+fn label_bursts_persist_without_replacing_the_registry_or_emitting_no_ops() {
+    use std::os::unix::fs::MetadataExt;
+    let s = Session::new();
+    let t = run(&s, &["--label", "team=red", "true"]);
+    wait_until("finished", || get(&s, &t)["state"] == "finished");
+    let registry = s.root.join("state/herdr-core/test/terminals.json");
+    // Barrier for the finish's save, before recording the inode.
+    s.json(&["label", &t, "team=red"]);
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": t}));
+    let mut calls = s.connect();
+    // Hold each file open across the duplicate request; a replacement cannot
+    // reuse the old inode while the descriptor is live.
+    let original_registry = std::fs::File::open(&registry).unwrap();
+    let id = herdr_core::terminals::parse_id(&t).unwrap();
+    let sidecar = registry.with_file_name("labels").join(format!("{id}.json"));
+    for i in 0..32 {
+        let reply = calls.call(i, "terminal.label", json!({"terminal": t, "labels": {"team": i.to_string()}}));
+        assert_eq!(reply["result"]["labels"]["team"], i.to_string());
+        let original_labels = std::fs::File::open(&sidecar).unwrap();
+        let reply =
+            calls.call(i, "terminal.label", json!({"terminal": t, "labels": {"team": i.to_string(), "missing": ""}}));
+        assert_eq!(reply["result"]["labels"]["team"], i.to_string());
+        assert_eq!(
+            std::fs::metadata(&sidecar).unwrap().ino(),
+            original_labels.metadata().unwrap().ino(),
+            "a duplicate RPC replaced the label file"
+        );
+    }
+    calls.call(32, "terminal.label", json!({"terminal": t, "labels": {"team": ""}}));
+    for i in 0..32 {
+        let e = next_event(&mut events, |m| m["params"]["type"] == "labels");
+        assert_eq!(e["params"]["data"]["labels"]["team"], i.to_string());
+    }
+    let removed = next_event(&mut events, |m| m["params"]["type"] == "labels");
+    assert_eq!(removed["params"]["data"]["labels"], json!({}));
+    assert_eq!(
+        std::fs::metadata(&registry).unwrap().ino(),
+        original_registry.metadata().unwrap().ino(),
+        "labels replaced the registry"
+    );
+
+    // An abrupt stop leaves no chance to fold the latest labels into the base snapshot.
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    wait_until("core no longer listens", || !s.connect_ok());
+    s.json(&["server", "status"]);
+    assert_eq!(get(&s, &t)["labels"], json!({}), "acknowledged removal survived the crash");
+}
+
+#[test]
 fn a_subscriber_that_falls_behind_gets_missed_and_a_snapshot() {
     let mut s = Session::new();
     s.env.push(("HC_HEARTBEAT_MS".into(), "100".into()));

@@ -63,6 +63,56 @@ fn documents_are_versioned_persisted_and_evented() {
 }
 
 #[test]
+fn updating_one_legacy_document_leaves_the_rest_untouched() {
+    let s = Session::new();
+    let state = s.root.join("state/herdr-core/test");
+    std::fs::create_dir_all(&state).unwrap();
+    let legacy = json!({"app": {"value": "before", "version": 4}, "other": {"value": null, "version": 3}});
+    let path = state.join("docs.json");
+    let baseline = serde_json::to_vec(&legacy).unwrap();
+    std::fs::write(&path, &baseline).unwrap();
+    let pid = s.json(&["server", "status"])["pid"].as_i64().unwrap() as i32;
+    let mut c = s.connect();
+    assert_eq!(
+        c.call(1, "doc.set", json!({"name": "app", "value": "after", "version": 4}))["result"],
+        json!({"version": 5})
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), baseline, "unrelated documents were rewritten");
+
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    wait_until("core no longer listens", || !s.connect_ok());
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    assert_eq!(c.call(1, "doc.get", json!({"name": "app"}))["result"], json!({"value": "after", "version": 5}));
+    assert_eq!(c.call(2, "doc.get", json!({"name": "other"}))["result"], legacy["other"]);
+    s.json(&["server", "stop"]);
+    let mut rolled_back: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(rolled_back, json!({"app": {"value": "after", "version": 5}, "other": legacy["other"]}));
+    // The old release only knows docs.json. Its later writes beat the overlay on re-upgrade.
+    rolled_back["app"] = json!({"value": null, "version": 6});
+    std::fs::write(&path, serde_json::to_vec(&rolled_back).unwrap()).unwrap();
+    s.json(&["server", "status"]);
+    assert_eq!(s.connect().call(1, "doc.get", json!({"name": "app"}))["result"], rolled_back["app"]);
+}
+
+#[test]
+fn a_failed_document_checkpoint_does_not_prevent_stop_or_lose_the_document() {
+    let s = Session::new();
+    s.json(&["server", "status"]);
+    let mut c = s.connect();
+    assert_eq!(
+        c.call(1, "doc.set", json!({"name": "app", "value": "new", "version": 0}))["result"],
+        json!({"version": 1})
+    );
+    let blocked = s.root.join("state/herdr-core/test/docs.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    assert_eq!(s.json(&["server", "stop"])["stopped"], true);
+    std::fs::remove_dir(blocked).unwrap();
+    s.json(&["server", "status"]);
+    assert_eq!(s.connect().call(1, "doc.get", json!({"name": "app"}))["result"], json!({"value": "new", "version": 1}));
+}
+
+#[test]
 fn corrupt_documents_are_quarantined_without_stopping_the_core() {
     let s = Session::new();
     let state = s.root.join("state/herdr-core/test");
