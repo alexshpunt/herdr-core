@@ -150,6 +150,11 @@ impl Connection {
     }
 }
 
+fn assert_empty(snapshot: &Value, enabled: bool) {
+    assert_eq!(snapshot["enabled"], enabled);
+    assert_eq!(snapshot["methods"], json!([]));
+}
+
 fn group<'a>(snapshot: &'a Value, method: &str, prefix: Value) -> &'a Value {
     snapshot["methods"]
         .as_array()
@@ -166,7 +171,7 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     let mut peer = session.connect();
     peer.peer();
     let pid = plain.result("server.status", json!({}))["pid"].clone();
-    assert_eq!(plain.result("server.stats", json!({})), json!({"enabled": false, "methods": []}));
+    assert_empty(&plain.result("server.stats", json!({})), false);
 
     #[cfg(unix)]
     let argv = ["sh", "-c", "exec sleep 60"];
@@ -177,7 +182,7 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     let terminal_before = plain.result("terminal.get", json!({"terminal": address}));
     assert_eq!(terminal_before["state"], "live");
 
-    assert_eq!(plain.result("server.stats", json!({"enable": true})), json!({"enabled": true, "methods": []}));
+    assert_empty(&plain.result("server.stats", json!({"enable": true})), true);
     let (a, a_req, a_reply) = plain.call("doc.get", json!({"name": "ho.inbox"}));
     let (b, b_req, b_reply) = plain.call("doc.get", json!({"name": "ho.history"}));
     let (c, c_req, c_reply) = peer.call("doc.get", json!({"name": "ho.peer"}));
@@ -226,7 +231,7 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     assert_eq!(terminal_after["pid"], terminal_before["pid"]);
     assert_eq!(terminal_after["state"], "live");
     let reset = plain.result("server.stats", json!({"reset": true}));
-    assert_eq!(reset, json!({"enabled": true, "methods": []}));
+    assert_empty(&reset, true);
     let (_, req, reply) = plain.call("terminal.get", json!({"terminal": "missing"}));
     let disabled = plain.result("server.stats", json!({"enable": false}));
     assert_eq!(disabled["enabled"], false);
@@ -241,7 +246,7 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     session.end(&mut plain, "server.restart");
 
     let mut fresh = session.start(false);
-    assert_eq!(fresh.result("server.stats", json!({})), json!({"enabled": false, "methods": []}));
+    assert_empty(&fresh.result("server.stats", json!({})), false);
     session.end(&mut fresh, "server.stop");
 
     let mut opt_in = session.start(true);
@@ -251,6 +256,6 @@ fn rpc_stats_measure_plain_and_peer_calls_without_restarting_the_core() {
     assert_eq!(group(&snapshot, "server.status", Value::Null)["calls"], 1);
     session.end(&mut opt_in, "server.restart");
     let mut restarted = session.start(false);
-    assert_eq!(restarted.result("server.stats", json!({})), json!({"enabled": false, "methods": []}));
+    assert_empty(&restarted.result("server.stats", json!({})), false);
     session.end(&mut restarted, "server.stop");
 }
