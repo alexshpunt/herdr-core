@@ -221,19 +221,47 @@ reconnecting.
 
 ## Documents
 
-`doc.get {name, on?}` reads opaque JSON and its version. An unwritten name
-returns `{value: null, version: 0}`. `doc.set {name, value, version, on?}`
-writes only if the version matches, returning the new version. A stale write
-fails with kind `conflict` and the current version in its message; read again
-before retrying. Writing null deletes the value but retains the version, so
-an old writer cannot recreate it unnoticed.
+- `doc.get {name, on?}` returns `{value, version}`. An absent name,
+  whether never written or deleted, returns `{value: null, version: 0}`.
+- `doc.set {name, value, version, on?}` writes only if the version matches
+  and returns `{version}`. Pass version zero to create an absent name. A
+  stored `null` has a nonzero version and is not a deletion.
+- `doc.delete {name, version, on?}` removes an existing document only if
+  the version matches and returns `{removed: name}`. An absent name also
+  fails, even with version zero. After re-creation, a version issued
+  before the deletion cannot match.
+- `doc.list {prefix, on?}` returns `{docs: [{name, version}, ...]}` in name
+  order. The prefix is literal; use an empty string for all names. Stored
+  nulls are included; deleted names are not.
+
+A stale write or delete fails with kind `conflict`. Read again before deciding
+whether to retry. Versions are CAS tokens: don't assume a new document starts
+at version 1. Check for the new methods in `hello.methods` or `rpc.discover`
+before using them against another core.
 
 Names follow the terminal name rules. Each value is limited to 1 MiB of
-serialized JSON. Documents persist atomically in `docs.json` in core state,
-survive restart and handover, and disappear when that state is wiped. Core
-never interprets their contents. A broken document file is warned about and
-renamed to `docs.json.bad`; the core starts with empty documents rather than
-making terminals unavailable. These methods are API-only, with no CLI verb.
+serialized JSON. The methods are API-only, with no CLI verb. Core never
+interprets their contents.
+
+Writes replace one file per document under `docs/`. On ext4, a power loss
+can roll back an acknowledged `doc.set` to the previous version because
+the write does not sync the directory. This is the same window as in
+fork-30.1 and earlier.
+
+The core loads all documents before serving requests, then copies legacy
+records to `docs/` in the background. Reads, writes and listings use the
+complete store during the copy. A delete waits for the copy, then checks
+its version. If the copy fails, delete returns `unavailable`; resolve the
+disk error and restart to retry the copy.
+
+The first delete retires the legacy `docs.json` checkpoint before removing
+the document file. Use a clean stop before downgrading: it writes a
+checkpoint containing only live documents for older cores. Deletion leaves
+only a shared version floor in `docs-floor.json`, not a per-name tombstone. A
+broken document file is quarantined with a `.bad` suffix. The core will not
+start if it cannot read the saved version floor: resetting it could accept
+a stale write. Older binaries do not honor that floor; do not rely on
+pre-delete CAS tokens across a downgrade.
 
 Unfiltered event subscribers receive changes as:
 
@@ -248,8 +276,9 @@ documents it wants — `docs: ["name", "prefix*"]`, where a name ending in `*`
 is a prefix — and hears theirs; naming narrows, as it does in every other
 dimension. Naming documents alone gives an empty terminal list in the initial
 snapshot and every `missed` snapshot. Naming documents and terminal filters
-receives both kinds of events. The event carries no value;
-call `doc.get` to read it, using `on` for another machine.
+receives both kinds of events. The event carries no value. A deletion emits
+the same event with `version: 0`. Use `doc.get` to read the current value,
+including `on` for another machine.
 
 Subscribe before reading. Read documents after subscribing or reconnecting,
 a `missed` notification, or a remote machine reconnect: snapshots contain
