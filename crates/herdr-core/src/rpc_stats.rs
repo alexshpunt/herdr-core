@@ -370,3 +370,50 @@ impl Drop for Sample<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_does_not_inspect_the_source_and_old_calls_cannot_leak_into_a_new_window() {
+        let stats = Stats::default();
+        let params = Value::Null;
+        assert!(stats.begin("hello", &params, || panic!("off must not inspect the caller or payload")).is_none());
+        stats.snapshot(StatsParams { enable: Some(true), reset: false });
+        let pending = stats.begin("hello", &params, || (caller(None, Some(1)), 40)).unwrap();
+        stats.snapshot(StatsParams { enable: None, reset: true });
+        drop(pending);
+        assert!(stats.snapshot(StatsParams::default()).methods.is_empty());
+
+        let mut done = stats.begin("hello", &params, || (caller(None, Some(2)), 30)).unwrap();
+        done.reply(60);
+        drop(done);
+        let pending = stats.begin("hello", &params, || (caller(None, Some(3)), 20)).unwrap();
+        let frozen = stats.snapshot(StatsParams { enable: Some(false), reset: false });
+        drop(pending);
+        let after = stats.snapshot(StatsParams::default());
+        assert!(!after.enabled);
+        assert_eq!(after.methods[0].counters.calls, frozen.methods[0].counters.calls);
+        assert_eq!(after.methods[0].counters.calls, 1);
+        assert_eq!(after.methods[0].counters.request_bytes, 30);
+        assert_eq!(after.methods[0].counters.reply_bytes, 60);
+    }
+
+    #[test]
+    fn top_callers_are_bounded_without_losing_method_totals() {
+        let stats = Stats::default();
+        stats.snapshot(StatsParams { enable: Some(true), reset: false });
+        for pid in 1..=MAX_CALLERS as u32 + 3 {
+            drop(stats.begin("hello", &Value::Null, || (caller(None, Some(pid)), 1)).unwrap());
+        }
+        drop(stats.begin("hello", &Value::Null, || (caller(None, Some(9)), 1)).unwrap());
+        let snapshot = stats.snapshot(StatsParams::default());
+        let hello = &snapshot.methods[0];
+        assert_eq!(hello.counters.calls, MAX_CALLERS as u64 + 4);
+        assert_eq!(hello.callers.len(), TOP_CALLERS);
+        assert_eq!(hello.callers[0].caller, "pid:9");
+        assert_eq!(hello.callers[0].counters.calls, 2);
+        assert_eq!(hello.other_calls, hello.counters.calls - TOP_CALLERS as u64 - 1);
+    }
+}
