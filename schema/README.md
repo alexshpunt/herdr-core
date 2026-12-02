@@ -254,10 +254,10 @@ complete store during the copy. A delete waits for the copy, then checks
 its version. If the copy fails, delete returns `unavailable`; resolve the
 disk error and restart to retry the copy.
 
-The first successful deletion retires the old `docs.json` checkpoint.
-Use a clean stop before downgrading: it writes a checkpoint containing
-only live documents for older cores. Deletion leaves only a shared
-version floor in `docs-floor.json`, not a per-name tombstone. A
+The first delete retires the legacy `docs.json` checkpoint before removing
+the document file. Use a clean stop before downgrading: it writes a
+checkpoint containing only live documents for older cores. Deletion leaves
+only a shared version floor in `docs-floor.json`, not a per-name tombstone. A
 broken document file is quarantined with a `.bad` suffix. The core will not
 start if it cannot read the saved version floor: resetting it could accept
 a stale write. Older binaries do not honor that floor; do not rely on
