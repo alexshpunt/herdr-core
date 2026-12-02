@@ -148,21 +148,34 @@ fn deletion_forgets_the_name_but_never_reuses_its_old_version() {
     assert_eq!(checkpoint()["app"]["version"], old);
     std::fs::remove_dir(blocked).unwrap();
 
-    // A failed retirement must not prune the newer checkpoint and leave the stale file as the only copy.
-    let retired = state.join("docs/.retired");
-    std::fs::create_dir(&retired).unwrap();
+    let retired_checkpoint = state.join(".docs-retired");
+    std::fs::create_dir(&retired_checkpoint).unwrap();
     let deletion = json!({"name": "app", "version": old});
     let blocked_delete = c.call(4, "doc.delete", deletion.clone());
     assert_eq!(blocked_delete["error"]["data"]["kind"], "internal", "{blocked_delete}");
-    assert!(path.is_file());
     assert_eq!(checkpoint()["app"], latest);
+    assert!(path.is_file());
+    std::fs::remove_dir(&retired_checkpoint).unwrap();
+
+    // If only the checkpoint moves, even a crash must keep the current version.
+    let retired = state.join("docs/.retired");
+    std::fs::create_dir(&retired).unwrap();
+    let blocked_delete = c.call(4, "doc.delete", deletion.clone());
+    assert_eq!(blocked_delete["error"]["data"]["kind"], "internal", "{blocked_delete}");
+    assert!(!checkpoint_path.exists());
     assert_eq!(c.call(5, "doc.get", json!({"name": "app"}))["result"], latest);
+    let pid = server["pid"].as_i64().unwrap() as libc::pid_t;
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    wait_until("core socket closed after kill", || !s.connect_ok());
     std::fs::remove_dir(&retired).unwrap();
+    let server = s.json(&["server", "start"]);
+    let mut c = s.connect();
+    assert_eq!(c.call(5, "doc.get", json!({"name": "app"}))["result"], latest);
 
     assert_eq!(c.call(4, "doc.delete", deletion)["result"], json!({"removed": "app"}));
     assert_eq!(std::fs::read_dir(state.join("docs")).unwrap().count(), 0, "no per-name tombstones");
     assert!(!path.exists());
-    assert!(checkpoint().get("app").is_none());
+    assert!(!checkpoint_path.exists());
     assert_eq!(c.call(5, "doc.get", json!({"name": "app"}))["result"], json!({"value": null, "version": 0}));
     let stale = json!({"name": "app", "value": "stale", "version": old});
     assert_eq!(c.call(6, "doc.set", stale.clone())["error"]["data"]["kind"], "conflict");
@@ -209,10 +222,11 @@ fn listing_a_prefix_includes_legacy_and_null_documents_until_they_are_deleted() 
     );
     assert_eq!(c.call(5, "doc.list", prefix)["result"], json!({"docs": [{"name": "a.new", "version": version}]}));
     assert_eq!(c.call(6, "doc.get", json!({"name": "other"}))["result"], other);
-    // Deleting a legacy-only record updates the rollback file, without
-    // checkpointing an unrelated new record ahead of schedule.
+    assert!(!file.exists(), "delete retires the checkpoint instead of rewriting it");
+    assert!(state.join("docs/doc-other.json").is_file(), "unrelated legacy record survives independently");
+    s.json(&["server", "stop"]);
     let legacy: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-    assert_eq!(legacy, json!({"other": other}));
+    assert_eq!(legacy, json!({"other": other, "a.new": {"value": null, "version": version}}));
 }
 
 #[test]

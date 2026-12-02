@@ -208,24 +208,27 @@ fn document_deletion_replaces_the_checkpoint_and_preserves_the_version_floor() {
     };
     let set = |version| call("doc.set", json!({"name": "app", "value": null, "version": version}));
     let delete = |version| call("doc.delete", json!({"name": "app", "version": version}));
+    std::fs::create_dir_all(&state).unwrap();
+    let keep = json!({"value": true, "version": 1});
+    let checkpoint = state.join("docs.json");
+    std::fs::write(&checkpoint, json!({"app": {"value": null, "version": 1}, "keep": keep}).to_string()).unwrap();
     s.json(&["server", "start"]);
-    assert_eq!(set(0).unwrap(), json!({"version": 1}));
-    s.json(&["server", "stop"]);
 
-    s.json(&["server", "start"]);
     let retired = state.join("docs/.retired");
     std::fs::write(&retired, r#"{"value":null,"version":1}"#).unwrap();
     assert_eq!(delete(1).unwrap(), json!({"removed": "app"}));
     assert!(!retired.exists());
-    assert_eq!(call("doc.list", json!({"prefix": ""})).unwrap(), json!({"docs": []}));
+    assert_eq!(call("doc.list", json!({"prefix": ""})).unwrap(), json!({"docs": [{"name": "keep", "version": 1}]}));
     assert!(!state.join("docs/doc-app.json").exists());
-    let checkpoint: Value = serde_json::from_slice(&std::fs::read(state.join("docs.json")).unwrap()).unwrap();
-    assert_eq!(checkpoint, json!({}));
+    assert!(!checkpoint.exists(), "no checkpoint on the delete path");
 
     assert_eq!(delete(0).unwrap_err().kind, "conflict");
     assert_eq!(set(0).unwrap(), json!({"version": 2}));
     assert_eq!(delete(2).unwrap(), json!({"removed": "app"}));
     s.json(&["server", "stop"]);
+
+    let saved: Value = serde_json::from_slice(&std::fs::read(checkpoint).unwrap()).unwrap();
+    assert_eq!(saved, json!({"keep": keep}));
 
     s.json(&["server", "start"]);
     assert_eq!(call("doc.get", json!({"name": "app"})).unwrap(), json!({"value": null, "version": 0}));
