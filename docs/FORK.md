@@ -20,6 +20,10 @@ The installer pins the checksum and archive to the same release. It stages and c
 
 `hc update` uses the fork's releases, not upstream. Each build has a version such as `0.1.21-fork.18.2`; its run and attempt number distinguish builds made from the same upstream version. The latest manifest names the archive at one immutable release tag. `HERDR_RELEASES_URL` remains available for test mirrors using the upstream manifest layout.
 
+## Roll back persistent state
+
+Before running a previous core build, stop the current core cleanly with `hc server stop` and wait for it to exit. A clean stop folds label and document changes into the files the previous build understands. A stop also ends the session's running programs. After a crash or force kill, start the current build first so it can recover the separate updates, then stop it cleanly before downgrading. If the stop logs a registry flush or document checkpoint error, resolve the storage problem and repeat the stop with the current build before downgrading.
+
 ## Upstream synchronization
 
 `fork-sync-upstream.yml` runs daily at 04:43 UTC and can be started manually on `master`. It prepares a candidate merge on an `automation/upstream-*` branch, runs core CI on that exact SHA, and fast-forwards `master` only if the candidate and base did not change. That push starts the release workflow on the verified commit. It never force-pushes.
