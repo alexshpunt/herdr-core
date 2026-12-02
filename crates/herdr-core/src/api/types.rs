@@ -203,9 +203,9 @@ pub struct DocGetParams {
 #[derive(Deserialize, JsonSchema)]
 pub struct DocSetParams {
     pub name: String,
-    /// Any JSON value, at most 1 MiB when serialized; null deletes it.
+    /// Any JSON value, at most 1 MiB when serialized; null is stored as a value.
     pub value: serde_json::Value,
-    /// Current version from doc.get; zero for a name never written.
+    /// Current version from doc.get; zero if the document is absent.
     pub version: u64,
     pub on: Option<String>,
 }
@@ -213,12 +213,48 @@ pub struct DocSetParams {
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DocGetResult {
     pub value: serde_json::Value,
-    /// Zero when never written. Deletions retain their version.
+    /// Zero if the document is absent.
     pub version: u64,
 }
 
 #[derive(Serialize, JsonSchema)]
 pub struct DocSetResult {
+    pub version: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DocDeleteParams {
+    /// Document name, using the terminal name rules.
+    pub name: String,
+    /// Current version of an existing document.
+    pub version: u64,
+    /// Another machine; omitted for this core.
+    pub on: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DocDeleteResult {
+    /// Name of the removed document.
+    pub removed: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct DocListParams {
+    /// Literal name prefix; use an empty string to list all documents.
+    pub prefix: String,
+    /// Another machine; omitted for this core.
+    pub on: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DocListResult {
+    /// Matching documents in ascending name order.
+    pub docs: Vec<DocEntry>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct DocEntry {
+    pub name: String,
     pub version: u64,
 }
 

@@ -208,6 +208,13 @@ pub fn is_link(metadata: &std::fs::Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
+pub(crate) fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
+    let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let dir = File::open(parent)?;
+    std::fs::rename(from, to)?;
+    dir.sync_all()
+}
+
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
