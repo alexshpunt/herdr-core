@@ -243,14 +243,16 @@ Names follow the terminal name rules. Each value is limited to 1 MiB of
 serialized JSON. The methods are API-only, with no CLI verb. Core never
 interprets their contents.
 
-Writes replace one file per document under `docs/`. A clean stop writes the
-legacy `docs.json` checkpoint for older cores. A successful deletion removes
-the document from both stores, leaving only a shared version floor in
-`docs-floor.json`, not a per-name tombstone. A broken document file is
-quarantined with a `.bad` suffix. The core will not start if it cannot read
-the saved version floor: resetting it could accept a stale write. Older
-binaries do not honor that floor; do not rely on pre-delete CAS tokens
-across a downgrade.
+Writes replace one file per document under `docs/`. Startup imports any
+legacy records not yet stored there. The first successful deletion retires
+the old `docs.json` checkpoint instead of rewriting it on each delete. A
+clean stop writes a checkpoint containing only live documents for rollback
+to older cores. Use a clean stop before downgrading. Deletion leaves only a
+shared version floor in `docs-floor.json`, not a per-name tombstone. A
+broken document file is quarantined with a `.bad` suffix. The core will not
+start if it cannot read the saved version floor: resetting it could accept
+a stale write. Older binaries do not honor that floor; do not rely on
+pre-delete CAS tokens across a downgrade.
 
 Unfiltered event subscribers receive changes as:
 
