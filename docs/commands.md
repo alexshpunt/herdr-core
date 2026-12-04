@@ -28,6 +28,7 @@ Terminals
                               signal death recovers too; streams end on loss, reattach
   sleep <t>                   end an eligible program, keep its screen and record
   wake <t>                    resume a sleeping terminal with its recovery command
+  restart <t>                 restart a kept terminal in place with its recovery command
 
 Talk to programs
   send <t> <text>             paste text and press enter
