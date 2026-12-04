@@ -514,6 +514,10 @@ pub struct AttachParams {
     #[arg(skip)]
     #[serde(default)]
     pub resize_notifications: bool,
+    /// Writable viewer can show INPUT_REJECTED if an in-place switch wins the input race.
+    #[arg(skip)]
+    #[serde(default)]
+    pub input_rejections: bool,
     /// Scrollback lines to show first (main screen only).
     #[arg(long, default_value_t = 0)]
     #[serde(default)]

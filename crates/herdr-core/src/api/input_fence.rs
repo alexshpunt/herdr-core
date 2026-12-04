@@ -1,0 +1,132 @@
+//! Ordered input reservation for a kept program that replaces its image in place.
+use super::{Ctx, Empty, resolve};
+use crate::rpc::RpcError;
+use crate::runtime::State;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const PREPARE_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct Params {
+    terminal: String,
+    pid: u32,
+    scope: String,
+    operation: Operation,
+    nonce: String,
+    /// Set on commit, not prepare: a rejected handoff leaves the prior recovery policy alone.
+    recover: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    Prepare,
+    Commit,
+    Cancel,
+    Ready,
+}
+
+fn pending(st: &State, id: u32) -> Option<&str> {
+    let (nonce, until) = st.gates.get(&id)?.fence.as_ref()?;
+    (Instant::now() < *until).then_some(nonce.as_str())
+}
+
+fn input_busy() -> RpcError {
+    RpcError::new("unavailable", "Pi is changing the terminal input owner", "nothing was typed; retry after the switch")
+}
+
+impl State {
+    pub(crate) fn check_input_fence(&self, id: u32) -> Result<(), RpcError> {
+        if self.reg.terminals.get(&id).is_some_and(|t| t.input_fence.is_some()) || pending(self, id).is_some() {
+            return Err(input_busy());
+        }
+        Ok(())
+    }
+}
+
+pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Empty, RpcError> {
+    if !cfg!(target_os = "linux") || core.conn.is_some_and(|conn| conn.peer_name.get().is_some()) {
+        return Err(RpcError::invalid_params("only a local Linux terminal can reserve its input"));
+    }
+    if p.nonce.len() != 32 || !p.nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(RpcError::invalid_params("invalid input fence nonce"));
+    }
+    let id = resolve(core, &p.terminal)?;
+    let saved = {
+        let mut st = core.lock();
+        let t = st.reg.terminals.get(&id).expect("resolved terminal");
+        if t.pid != Some(p.pid) || t.scope.as_deref() != Some(&p.scope) || t.check_program().is_err() || !t.keep {
+            return Err(RpcError::invalid_params("the process does not own this kept terminal"));
+        }
+        match p.operation {
+            Operation::Prepare => {
+                st.check_input_fence(id)?;
+                let link = st.link(id).ok_or_else(input_busy)?;
+                if st.viewers.get(&id).is_some_and(|vs| vs.iter().any(|v| !v.observe && !v.input_rejections)) {
+                    return Err(RpcError::new(
+                        "unavailable",
+                        "a terminal viewer cannot report rejected input",
+                        "close the older viewer before switching",
+                    ));
+                }
+                if st.gates.get(&id).is_some_and(|gate| !gate.can_fence()) || st.stitching.contains(&id) {
+                    return Err(input_busy());
+                }
+                // This write uses the same ordered holder link as every viewer key and queued send.
+                link.input(id, format!("\x1b]7578;{}\x07", p.nonce).as_bytes());
+                let until = Instant::now() + PREPARE_TIMEOUT;
+                st.gates.entry(id).or_default().fence = Some((p.nonce, until));
+                let wake = core.core.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(until).await;
+                    wake.changed.notify_waiters();
+                });
+                false
+            }
+            Operation::Commit => {
+                if pending(&st, id) != Some(&p.nonce) || t.input_fence.is_some() {
+                    return Err(RpcError::new(
+                        "unavailable",
+                        "terminal input changed during the switch",
+                        "the previous Pi remains active",
+                    ));
+                }
+                let recover = p
+                    .recover
+                    .filter(|argv| !argv.is_empty())
+                    .ok_or_else(|| RpcError::invalid_params("missing recovery command"))?;
+                let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
+                t.input_fence = Some(p.nonce);
+                t.recover = Some(recover);
+                st.gates.get_mut(&id).expect("prepared terminal").fence = None;
+                core.save(&st);
+                true
+            }
+            Operation::Cancel | Operation::Ready => {
+                let committed = t.input_fence.as_deref() == Some(&p.nonce);
+                if pending(&st, id) == Some(&p.nonce) && matches!(p.operation, Operation::Cancel) {
+                    st.gates.get_mut(&id).expect("prepared terminal").fence = None;
+                    core.changed.notify_waiters();
+                }
+                if committed {
+                    let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
+                    t.input_fence = None;
+                    // A recovered Pi is a normal kept program, not a one-shot launcher.
+                    t.recovering = false;
+                    core.save(&st);
+                    core.changed.notify_waiters();
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    };
+    if saved {
+        core.flush_saved().await?;
+    }
+    Ok(Empty {})
+}

@@ -210,7 +210,7 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
 
     let (cols, rows) = window_size();
     let caller = crate::client::terminal_id();
-    let params = json!({"terminal": terminal, "observe": observe, "history": history, "cols": cols, "rows": rows, "display": facts, "caller": caller});
+    let params = json!({"terminal": terminal, "observe": observe, "input_rejections": true, "history": history, "cols": cols, "rows": rows, "display": facts, "caller": caller});
     let req = json!({"jsonrpc": "2.0", "id": 1, "method": "terminal.attach", "params": params});
     send(0, wire::DATA, req.to_string().as_bytes());
     let mut early_frames = Vec::new();
@@ -245,6 +245,9 @@ pub fn run(paths: &Paths, terminal: &str, observe: bool, history: usize) -> Resu
                     (true, wire::DATA) => {
                         out(&shown(&payload));
                         send(channel, wire::CREDIT, &(payload.len() as u32).to_le_bytes());
+                    }
+                    (true, wire::INPUT_REJECTED) => {
+                        out(format!("\x07\r\n{}\r\n", String::from_utf8_lossy(&payload)).as_bytes());
                     }
                     (true, wire::CLOSE) => {
                         *ending.lock().unwrap_or_else(|p| p.into_inner()) = serde_json::from_slice(&payload).ok();

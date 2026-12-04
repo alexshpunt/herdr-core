@@ -112,6 +112,10 @@ impl Core {
             // An explicit recovery command takes precedence over an OSC 7577 report.
             let recover = t.recover.take().filter(|argv| !argv.is_empty());
             let recovering = recover.is_some();
+            if !recovering {
+                // A fallback shell is not the successor of a committed Pi handoff.
+                t.input_fence = None;
+            }
             let mut resume = crate::resume::Resume::new(&self.paths.state);
             let attempt = t
                 .resume
