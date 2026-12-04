@@ -2,6 +2,7 @@
 use super::{Ctx, Empty, resolve};
 use crate::rpc::RpcError;
 use crate::runtime::State;
+use crate::terminals::InputFence;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::time::Duration;
@@ -99,23 +100,26 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
                     .filter(|argv| !argv.is_empty())
                     .ok_or_else(|| RpcError::invalid_params("missing recovery command"))?;
                 let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
-                t.input_fence = Some(p.nonce);
-                t.recover = Some(recover);
+                t.input_fence = Some(InputFence { nonce: p.nonce, previous_recover: t.recover.replace(recover) });
                 st.gates.get_mut(&id).expect("prepared terminal").fence = None;
                 core.save(&st);
                 true
             }
             Operation::Cancel | Operation::Ready => {
-                let committed = t.input_fence.as_deref() == Some(&p.nonce);
+                let committed = t.input_fence.as_ref().is_some_and(|fence| fence.nonce == p.nonce);
                 if pending(&st, id) == Some(&p.nonce) && matches!(p.operation, Operation::Cancel) {
                     st.gates.get_mut(&id).expect("prepared terminal").fence = None;
                     core.changed.notify_waiters();
                 }
                 if committed {
                     let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
-                    t.input_fence = None;
-                    // A recovered Pi is a normal kept program, not a one-shot launcher.
-                    t.recovering = false;
+                    let fence = t.input_fence.take().expect("committed fence");
+                    if matches!(p.operation, Operation::Cancel) {
+                        t.recover = fence.previous_recover;
+                    } else {
+                        // A recovered Pi is a normal kept program, not a one-shot launcher.
+                        t.recovering = false;
+                    }
                     core.save(&st);
                     core.changed.notify_waiters();
                     true
