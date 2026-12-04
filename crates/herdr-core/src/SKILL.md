@@ -381,42 +381,38 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   missing or refuses connections. Host displays (including SSH forwarding) stay as they are.
   A missing `XAUTHORITY` file does not remove a display.
 - `hc keep <t>` (or `run --keep`) brings back a lost terminal in place.
-  With no explicit recovery command, it uses the program's OSC 7577 resume
-  command when available and starts a shell otherwise. Windows resume requires PowerShell.
-  Resume requires an unelevated core and a private state directory. On Windows the state directory must be inside the user profile.
-  Windows passes the resolved program path as `argv[0]`.
-  On Windows a program started as the terminal's first process comes back inside PowerShell from its second resume on.
-  `hc keep <t> --off` disables recovery. Signal death
-  without an exit code is loss too. When a signal ends the terminal's first process while its holder is healthy,
-  SIGHUP and SIGTERM keep that process's resume command. Other signals clear it.
-  After a grace delay, recovery runs on
-  every OS, including after a host shutdown. On macOS, shutdown warnings
-  preserve kept programs even if they catch a signal and exit with a code;
-  on Linux, systemd stops the core before its holders. Ordinary exits and
-  explicit kills remain final. Set `restore_screen = true` in
+  Without an explicit recovery command it uses the program's OSC 7577 resume
+  command, or starts a shell. Resume requires an unelevated core and private
+  state directory; on Windows it requires PowerShell, state under the user
+  profile, and uses the resolved program path as argv[0]. A Windows program
+  started at the root comes back inside PowerShell from its second resume on.
+  `hc keep <t> --off` disables recovery. Death by signal without an exit code
+  is loss; SIGHUP/SIGTERM preserve OSC 7577 when the holder is healthy, and
+  other signals clear it. Recovery follows a grace delay, including after host
+  shutdown (macOS preserves kept programs on shutdown warnings even if they
+  catch the signal and exit with a code; systemd stops core before holders).
+  Ordinary exits and explicit kills are final. `restore_screen = true` in
   `~/.config/herdr-core/config.toml` (Windows: `%APPDATA%\herdr-core\config.toml`)
-  to show the lost program's last saved screen above its replacement, separated
-  by a divider. It defaults to false and applies at the next recovery. On Windows,
-  the old screen is in history. `hc read` includes restored text, so scripts
-  reading it can match old output. Saved screens are consumed or discarded once; a power cut
-  that saves nothing starts blank. Streams end on loss; reattach after the
-  restarted event. Pending input/attach may be unavailable: retry after recovery.
-  A resume update or clear sent while the core was down for more than a minute
-  is missed. The program's next report fixes it.
-- `hc keep <t> -- <argv>` stores a recovery command: after the next loss it
-  takes priority over OSC 7577 and runs once in the same folder and environment.
-  The shell starts when it ends (`lost` with reason `recovered`). The core
-  never reads or derives it; a program can set it for itself while it runs
-  (e.g. `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`) and drop it with
-  `--no-recover` when it quits on purpose. `--off` forgets it too. Every API
-  client can read it: keep secrets out.
+  restores the saved screen above the replacement, in Windows scrollback.
+  It defaults to false and applies at next recovery. Reads may match restored
+  text. The screen is consumed once and starts blank if nothing was saved.
+  Reattach and retry pending input after `restarted`. Resume reports sent while
+  the core is down for over a minute are missed until the program reports again.
+- `hc keep <t> -- <argv>` sets an opaque recovery command: after the next loss
+  it takes priority over OSC 7577 and runs once in the same folder and environment.
+  The shell starts when it ends (`lost` with reason `recovered`). A program
+  can set its own command: `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`.
+  `--no-recover` or `--off` forgets it. Clients can read it: no secrets.
 - Idle, done, or unreported kept terminals with recovery, no live child and
-  no hold sleep after 900 seconds of inactivity. `hc sleep <t>` sleeps now;
-  input is refused and reads show the frozen screen. `hc wake <t>` runs recovery;
-  `hc send` wakes first. Sleep persists; reattach after `woke`.
-  `wake_attempt_id` identifies the current or last failed attempt across
-  concurrent requests and restarts. It clears on success; `waking`, `woke`
-  and `wake_failed` carry the ID. Older cores can omit it.
+  no hold sleep after 900 seconds of inactivity. `hc sleep <t>` sleeps now:
+  input is refused and reads show a frozen screen. `hc wake <t>` or `hc send`
+  wakes it. `wake_attempt_id` identifies the current or last failed attempt and
+  is in `waking`, `woke` and `wake_failed`. It clears on success; reattach after
+  `woke`. Sleep and failed attempt IDs survive broker restarts.
+- `hc restart <t>` runs a kept terminal's recovery command in place, even
+  while busy or held. It clears the hold and interrupts active input without
+  ending child terminals. An asleep terminal wakes normally; on launch failure
+  it stays asleep with `wake_error`. Check `restartable`; older cores omit it.
 - The API `server.sleep_settings` reads `sleep_after` in seconds; pass
   `sleep_after` to change the machine default (0 disables automatic sleep),
   and optional `on` for another machine. `terminal.sleep_options` sets a

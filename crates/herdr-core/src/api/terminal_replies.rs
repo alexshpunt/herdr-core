@@ -34,12 +34,16 @@ macro_rules! terminal_fields {
         #[derive(Deserialize, JsonSchema, PartialEq, Eq, PartialOrd, Ord)]
         #[serde(rename_all = "snake_case")]
         enum TerminalField {
+            Restartable,
             $($variant),+
         }
 
         impl TerminalField {
             fn add(self, t: &Terminal, record: &mut BTreeMap<&'static str, Value>) -> Result<(), serde_json::Error> {
                 match self {
+                    Self::Restartable => {
+                        record.insert("restartable", t.restartable().into());
+                    }
                     $(Self::$variant => {
                         $(if $omit(&t.$field) {
                             return Ok(());

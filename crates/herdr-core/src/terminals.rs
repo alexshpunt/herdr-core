@@ -196,6 +196,14 @@ impl Terminal {
         self.state == "live"
     }
 
+    pub(crate) fn has_kept_recovery(&self) -> bool {
+        self.keep && self.recover.as_ref().is_some_and(|argv| !argv.is_empty())
+    }
+
+    pub(crate) fn restartable(&self) -> bool {
+        self.has_kept_recovery() && matches!(self.state.as_str(), "live" | "asleep") && !self.sleeping
+    }
+
     pub(crate) fn program_lost(&self) -> bool {
         self.is_live() && self.pid.is_none() && self.reason.as_deref().is_some_and(|r| r != "spawn_pending")
     }
@@ -533,6 +541,7 @@ impl Serialize for Public {
         let mut value = serde_json::to_value(&self.0).map_err(serde::ser::Error::custom)?;
         if let Some(fields) = value.as_object_mut() {
             PRIVATE.iter().for_each(|k| drop(fields.remove(*k)));
+            fields.insert("restartable".into(), self.0.restartable().into());
         }
         value.serialize(s)
     }
@@ -547,9 +556,14 @@ impl JsonSchema for Public {
         let mut schema = Terminal::json_schema(generator);
         if let Some(props) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) {
             PRIVATE.iter().for_each(|k| drop(props.remove(*k)));
+            props.insert(
+                "restartable".into(),
+                serde_json::json!({"type": "boolean", "description": "Whether a kept terminal with a recovery command can be restarted now."}),
+            );
         }
         if let Some(required) = schema.get_mut("required").and_then(|r| r.as_array_mut()) {
             required.retain(|k| !k.as_str().is_some_and(|k| PRIVATE.contains(&k)));
+            required.push("restartable".into());
         }
         schema
     }

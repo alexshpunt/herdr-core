@@ -189,6 +189,23 @@ restart); a successful wake clears it from the terminal record. Older cores
 omit the field from snapshots and events. Treat an omitted ID as unknown,
 and do not reuse an ID from a previous event.
 
+`terminal.restart {terminal}` restarts a kept terminal using its configured
+recovery command, including for `machine/t7`. It preserves the address,
+labels and parent relationships, clears the program's hold, and cancels
+input already being delivered. It returns the post-spawn record, or
+`unavailable` after 10 seconds. An asleep terminal wakes normally.
+Concurrent restarts during sleep or wake, and sends that wake the terminal
+during that restart, share one wake attempt. A failed launch leaves it
+asleep and emits `wake_failed`.
+
+Full records from a core that supports restart always include `restartable`:
+a kept terminal with a non-empty recovery command, `live` or `asleep` and
+not in the middle of entering sleep. Incremental events do not carry the
+field. If the record has the key, recompute it after `keep`, `slept`,
+`waking`, `woke`, `wake_failed`, `finished` or `lost` from the updated
+`keep`, `recover` and `state`. An absent key means the owning core does
+not support restart, even if the relay does.
+
 Terminals on machines this core added are in the same stream, addressed as
 seen from here (`rohan/t7`), in the same order and filters (`terminal`,
 `children_of`, labels). When a machine's line comes back, its terminals that

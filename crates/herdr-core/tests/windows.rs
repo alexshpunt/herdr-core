@@ -74,6 +74,37 @@ fn sleeping_terminal_retains_its_screen_and_wakes_in_place() {
 }
 
 #[test]
+fn restart_replaces_a_windows_program_in_place_without_ending_its_child() {
+    let s = Session::new();
+    let t =
+        s.bg(&["--keep", "powershell.exe", "-NoProfile", "-Command", "Write-Output before-restart; Start-Sleep 100"]);
+    let child = s.bg(&["--parent", &t, "--no-notify", "powershell.exe", "-NoProfile", "-Command", "Start-Sleep 100"]);
+    let child_before = s.json(&["get", &child]);
+    assert_eq!(child_before["die_with_parent"], true);
+    s.json(&[
+        "keep",
+        &t,
+        "--",
+        "powershell.exe",
+        "-NoProfile",
+        "-Command",
+        "Write-Output after-restart; Start-Sleep 100",
+    ]);
+    s.shows(&t, "before-restart");
+    let before = s.json(&["get", &t]);
+    assert_eq!(before["restartable"], true);
+    let after = s.json(&["restart", &t]);
+    assert_eq!(after["address"], t);
+    assert_eq!(after["state"], "live");
+    assert_ne!(after["pid"], before["pid"]);
+    assert_eq!(after["restartable"], true);
+    s.shows(&t, "after-restart");
+    let child_after = s.json(&["get", &child]);
+    assert_eq!(child_after["pid"], child_before["pid"]);
+    assert_eq!(child_after["parent"], t);
+}
+
+#[test]
 fn sleeping_terminal_retains_distinct_failed_wake_attempts() {
     let s = Session::new();
     let t = s.bg(&["--keep", "powershell.exe", "-NoProfile", "-Command", "Write-Output frozen; Start-Sleep 100"]);

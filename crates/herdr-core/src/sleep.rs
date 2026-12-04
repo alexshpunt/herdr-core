@@ -1,4 +1,4 @@
-//! Deliberate sleep and wake of recoverable kept terminals.
+//! Deliberate sleep, wake and restart of recoverable kept terminals.
 use crate::holder_proto as proto;
 use crate::rpc::RpcError;
 use crate::runtime::{Core, State, WakeReceiver, now_ms};
@@ -6,11 +6,16 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
+// Reserve under the state lock, even before a restart has finished sleeping.
+fn reserve_wake(st: &mut State, id: u32) -> WakeReceiver {
+    st.wake_ops.entry(id).or_insert_with(|| tokio::sync::watch::channel(None).0).subscribe()
+}
+
 fn eligible(st: &State, id: u32) -> Result<(), RpcError> {
     let t = st.reg.terminals.get(&id).expect("resolved terminal");
     let why = if !t.is_live() || t.pid.is_none() || t.sleeping {
         Some("its program is not running")
-    } else if !t.keep || t.recover.as_ref().is_none_or(Vec::is_empty) {
+    } else if !t.has_kept_recovery() {
         Some("it has no kept recovery command")
     } else if t.hold {
         Some("it is held awake")
@@ -59,6 +64,10 @@ impl Core {
         {
             return Err(RpcError::new("not_eligible", "the terminal was active", "wait for it to become idle"));
         }
+        self.mark_sleeping(&mut st, id)
+    }
+
+    fn mark_sleeping(&self, st: &mut State, id: u32) -> Result<(), RpcError> {
         let snapshot = st
             .screens
             .get(&id)
@@ -68,17 +77,34 @@ impl Core {
             .map_err(|e| RpcError::internal(e.to_string()))?;
         st.reg.terminals.get_mut(&id).expect("eligible terminal").sleeping = true;
         st.sleep_ops.insert(id);
-        self.save(&st);
+        self.save(st);
         Ok(())
     }
 
     async fn finish_sleep_task(self: Arc<Self>, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
-        let result = self.finish_pending_sleep(id).await;
-        self.lock().sleep_ops.remove(&id);
-        result
+        let result = self.end_sleeping_program(id).await;
+        let asleep = {
+            let mut st = self.lock();
+            st.sleep_ops.remove(&id);
+            if let Err(error) = result {
+                if let Some(tx) = st.wake_ops.remove(&id) {
+                    tx.send_replace(Some(Err(error.clone())));
+                }
+                return Err(error);
+            }
+            self.complete_sleep(&mut st, id);
+            let asleep = st.reg.terminals[&id].clone();
+            if let Some(operation) = st.wake_ops.get(&id).map(|tx| tx.subscribe()) {
+                self.clear_sleep_hold(&mut st, id);
+                self.begin_wake(&mut st, id, operation);
+            }
+            asleep
+        };
+        self.flush_saved().await?;
+        Ok(asleep)
     }
 
-    async fn finish_pending_sleep(&self, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
+    async fn end_sleeping_program(&self, id: u32) -> Result<(), RpcError> {
         self.flush_saved().await?;
         let holder = self.lock().reg.terminals.get(&id).is_some_and(|t| t.holder.is_some());
         if holder {
@@ -97,13 +123,7 @@ impl Core {
                 .await
                 .map_err(|e| RpcError::internal(e.to_string()))?;
         }
-        let result = {
-            let mut st = self.lock();
-            self.complete_sleep(&mut st, id);
-            st.reg.terminals.get(&id).expect("sleeping terminal").clone()
-        };
-        self.flush_saved().await?;
-        Ok(result)
+        Ok(())
     }
 
     /// The holder has drained the final output before reporting the exit.
@@ -174,42 +194,115 @@ impl Core {
         }
     }
 
-    pub(crate) async fn wake_terminal(self: &Arc<Self>, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
-        let (mut result, launch) = {
+    pub(crate) async fn restart_terminal(self: &Arc<Self>, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
+        let result = {
             let mut st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
-            if t.is_live() && !t.sleeping {
-                return Ok(t.clone());
+            if !t.has_kept_recovery() || !matches!(t.state.as_str(), "live" | "asleep" | "waking") {
+                return Err(RpcError::new(
+                    "not_eligible",
+                    "only an unfinished kept terminal with a recovery command can restart",
+                    "set a recovery command on a kept terminal",
+                ));
             }
-            if t.state == "waking" {
-                let tx = st.wake_ops.get(&id).expect("waking terminal has a wake operation");
-                (tx.subscribe(), false)
+            if t.sleeping {
+                let operation = reserve_wake(&mut st, id);
+                if st.sleep_ops.insert(id) {
+                    tokio::spawn(self.clone().finish_sleep_task(id));
+                }
+                operation
+            } else if t.state == "waking" {
+                if t.hold {
+                    self.clear_sleep_hold(&mut st, id);
+                }
+                st.wake_ops[&id].subscribe()
             } else if t.state == "asleep" {
-                let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
-                let wake_attempt_id = crate::platform::random_hex();
-                t.state = "waking".into();
-                t.wake_error = None;
-                t.wake_attempt_id = Some(wake_attempt_id.clone());
-                t.recovering = false;
-                let (tx, rx) = tokio::sync::watch::channel(None);
-                st.wake_ops.insert(id, tx);
-                self.emit(&mut st, "waking", id, json!({"wake_attempt_id": wake_attempt_id}));
-                self.save(&st);
-                self.changed.notify_waiters();
-                (rx, true)
+                self.clear_sleep_hold(&mut st, id);
+                let operation = reserve_wake(&mut st, id);
+                self.begin_wake(&mut st, id, operation.clone());
+                operation
             } else {
+                if st.killing.contains(&id) || (t.pid.is_none() && t.holder.is_some()) {
+                    return Err(RpcError::new("unavailable", "terminal is changing process", "retry restart"));
+                }
+                self.mark_sleeping(&mut st, id)?;
+                // Dropping the gate cancels its delivery; its remaining keys
+                // must never go to the recovery process.
+                st.gates.remove(&id);
+                st.stitching.remove(&id);
+                st.stitched.remove(&id);
+                let operation = reserve_wake(&mut st, id);
+                tokio::spawn(self.clone().finish_sleep_task(id));
+                operation
+            }
+        };
+        self.wait_wake(result).await
+    }
+
+    pub(crate) async fn wake_terminal(self: &Arc<Self>, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
+        let result = {
+            let mut st = self.lock();
+            if let Some(result) = self.wake_if_needed(&mut st, id) {
+                result
+            } else {
+                let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
+                if t.is_live() && !t.sleeping {
+                    return Ok(t.clone());
+                }
                 return Err(RpcError::new("not_eligible", "terminal is not asleep", "wake an asleep terminal"));
             }
         };
-        if launch {
-            let core = self.clone();
-            let operation = result.clone();
-            tokio::spawn(async move {
-                if let Err(error) = core.launch_wake(id, &operation).await {
-                    core.wake_failed(id, &operation, error);
-                }
-            });
+        self.wait_wake(result).await
+    }
+
+    pub(crate) async fn wake_for_send(self: &Arc<Self>, id: u32) -> Result<(), RpcError> {
+        let result = self.wake_if_needed(&mut self.lock(), id);
+        if let Some(result) = result {
+            self.wait_wake(result).await?;
         }
+        Ok(())
+    }
+
+    fn wake_if_needed(self: &Arc<Self>, st: &mut State, id: u32) -> Option<WakeReceiver> {
+        if let Some(tx) = st.wake_ops.get(&id) {
+            return Some(tx.subscribe());
+        }
+        if st.reg.terminals.get(&id)?.state != "asleep" {
+            return None;
+        }
+        let operation = reserve_wake(st, id);
+        self.begin_wake(st, id, operation.clone());
+        Some(operation)
+    }
+
+    fn clear_sleep_hold(&self, st: &mut State, id: u32) {
+        let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
+        t.hold = false;
+        let data = crate::api::sleep_options_data(t);
+        self.emit(st, "sleep_options", id, data);
+        self.save(st);
+    }
+
+    fn begin_wake(self: &Arc<Self>, st: &mut State, id: u32, operation: WakeReceiver) {
+        let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
+        let wake_attempt_id = crate::platform::random_hex();
+        t.state = "waking".into();
+        t.wake_error = None;
+        t.wake_attempt_id = Some(wake_attempt_id.clone());
+        t.recovering = false;
+        self.emit(st, "waking", id, json!({"wake_attempt_id": wake_attempt_id}));
+        self.save(st);
+        self.changed.notify_waiters();
+
+        let core = self.clone();
+        tokio::spawn(async move {
+            if let Err(error) = core.launch_wake(id, &operation).await {
+                core.wake_failed(id, &operation, error);
+            }
+        });
+    }
+
+    async fn wait_wake(&self, mut result: WakeReceiver) -> Result<crate::terminals::Terminal, RpcError> {
         let outcome = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Some(outcome) = result.borrow_and_update().clone() {

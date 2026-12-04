@@ -685,6 +685,15 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "foreground" => record["foreground"] = data.clone(),
         _ => {}
     }
+    // A mirror keeps the capability of its owner, not that of the relay.
+    if record.get("restartable").is_some()
+        && matches!(kind, "keep" | "slept" | "waking" | "woke" | "wake_failed" | "finished" | "lost")
+    {
+        record["restartable"] = (record["keep"] == true
+            && record["recover"].as_array().is_some_and(|argv| !argv.is_empty())
+            && matches!(record["state"].as_str(), Some("live" | "asleep")))
+        .into();
+    }
 }
 
 /// A core that dialed in, as this core remembers it (kept across restarts).
@@ -862,6 +871,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.keep",
     "terminal.sleep",
     "terminal.wake",
+    "terminal.restart",
     "terminal.sleep_options",
     "terminal.read",
     "terminal.send",

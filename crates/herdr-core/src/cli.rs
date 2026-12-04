@@ -63,6 +63,8 @@ enum Cmd {
     Sleep(TerminalParams),
     /// Wake a sleeping terminal with its recovery command.
     Wake(TerminalParams),
+    /// Restart a kept terminal in place with its recovery command.
+    Restart(TerminalParams),
     /// Paste text into a terminal and press Enter (waits for a person's unfinished draft).
     Send(SendParams),
     /// Wait for your children (--children any) or one terminal; a message to you also ends it.
@@ -499,6 +501,12 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
+        Cmd::Restart(mut p) => {
+            (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
+            let r = call("terminal.restart", to(&p))?;
+            let human = describe(&r);
+            Out { json: r, human }
+        }
         Cmd::Label(p) => {
             let r = call("terminal.label", to(&p))?;
             let human = describe(&r);
@@ -867,6 +875,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("keep", "terminal.keep"),
     ("sleep", "terminal.sleep"),
     ("wake", "terminal.wake"),
+    ("restart", "terminal.restart"),
     ("send", "terminal.send"),
     ("wait", "terminal.wait"),
     ("keys", "terminal.keys"),

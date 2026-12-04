@@ -8,6 +8,7 @@ use crate::terminals::Terminal;
 use crate::wire::Conn;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
 
 /// Pause between the paste and Enter, so the program sees them apart.
 pub const PASTE_GAP: Duration = Duration::from_millis(200);
@@ -40,6 +41,8 @@ pub struct Gate {
     last_human: Option<Instant>,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
+    /// Dropped with the gate when the program is restarted.
+    delivery: Option<oneshot::Sender<()>>,
     held: Vec<u8>,
     held_human: bool,
     draft: usize,
@@ -391,7 +394,7 @@ impl Core {
         let queue = self.lock().queues.entry(id).or_default().clone();
         let sends = self.lock().sends.entry(id).or_default().clone();
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
-        let (out, steps, _turn) = 'waiting: loop {
+        let (out, steps, _turn, mut delivery) = 'waiting: loop {
             if submits {
                 loop {
                     crate::server::check_cancelled()?;
@@ -429,6 +432,8 @@ impl Core {
                         }
                         let gate = st.gates.entry(id).or_default();
                         gate.busy = true;
+                        let (tx, delivery) = oneshot::channel();
+                        gate.delivery = Some(tx);
                         let ends_draft = prepared.1.iter().any(|step| matches!(step, Step::EndDraft(_)));
                         if submits || ends_draft {
                             gate.draft = 0;
@@ -437,7 +442,7 @@ impl Core {
                         if ends_draft {
                             gate.draft_ended = true;
                         }
-                        break 'waiting (prepared.0, prepared.1, turn);
+                        break 'waiting (prepared.0, prepared.1, turn, delivery);
                     }
                     left
                 };
@@ -448,29 +453,40 @@ impl Core {
                 tokio::time::sleep(left.min(Duration::from_millis(25))).await;
             }
         };
+        let cancelled =
+            || RpcError::new("unavailable", "input delivery was interrupted", "check the terminal before retrying");
         for step in steps {
-            match step {
-                Step::FirstTask(bytes) => {
-                    let mut st = self.lock();
-                    if st.link(id).is_some() {
-                        if let Some(t) = st.reg.terminals.get_mut(&id) {
-                            t.first_task_turn = Some(t.turn);
-                        }
-                        st.link(id).expect("delivery link").input(id, &bytes);
-                        self.save_facts(&st, [id]);
-                        self.changed.notify_waiters();
+            let (bytes, first_task) = match step {
+                Step::FirstTask(bytes) => (bytes, true),
+                Step::Write(bytes) | Step::EndDraft(bytes) => (bytes, false),
+                Step::Pause(d) => {
+                    tokio::select! {
+                        _ = &mut delivery => return Err(cancelled()),
+                        () = tokio::time::sleep(d) => {}
                     }
+                    continue;
                 }
-                Step::Write(bytes) | Step::EndDraft(bytes) => {
-                    if let Some(link) = self.lock().link(id) {
-                        link.input(id, &bytes);
-                    }
+            };
+            let mut st = self.lock();
+            if !matches!(delivery.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+                return Err(cancelled());
+            }
+            if let Some(link) = st.link(id) {
+                link.input(id, &bytes);
+                if first_task {
+                    let t = st.reg.terminals.get_mut(&id).expect("delivery terminal");
+                    t.first_task_turn = Some(t.turn);
+                    self.save_facts(&st, [id]);
+                    self.changed.notify_waiters();
                 }
-                Step::Pause(d) => tokio::time::sleep(d).await,
             }
         }
         let mut st = self.lock();
-        let gate = st.gates.entry(id).or_default();
+        if !matches!(delivery.try_recv(), Err(oneshot::error::TryRecvError::Empty)) {
+            return Err(cancelled());
+        }
+        let gate = st.gates.get_mut(&id).expect("delivery gate");
+        gate.delivery = None;
         let held = gate.set_busy(false);
         if let Some(link) = st.link(id) {
             link.input(id, &held);

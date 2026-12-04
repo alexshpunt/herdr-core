@@ -28,6 +28,7 @@ Terminals
                               signal death recovers too; streams end on loss, reattach
   sleep <t>                   end an eligible program, keep its screen and record
   wake <t>                    resume a sleeping terminal with its recovery command
+  restart <t>                 restart a kept terminal in place with its recovery command
 
 Talk to programs
   send <t> <text>             paste text and press enter
@@ -486,6 +487,21 @@ Options:
       --json           JSON output even in a terminal
       --lines <LINES>  Lines of history above the screen [default: 0]
   -h, --help           Print help
+```
+
+## hc restart
+
+```text
+Restart a kept terminal in place with its recovery command
+
+Usage: hc restart [OPTIONS] [TERMINAL]
+
+Arguments:
+  [TERMINAL]  The terminal: `t7`, a name, or `machine/t7`
+
+Options:
+      --json  JSON output even in a terminal
+  -h, --help  Print help
 ```
 
 ## hc rm

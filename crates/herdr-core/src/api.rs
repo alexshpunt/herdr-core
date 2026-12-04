@@ -117,6 +117,8 @@ methods! { Ctx<'_>;
         "Put an eligible kept terminal to sleep; its screen and record remain.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable"];
     "terminal.wake" => terminal_wake, TerminalParams => Public,
         "Wake a sleeping terminal using its recovery command.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable", "spawn_failed"];
+    "terminal.restart" => terminal_restart, TerminalParams => Public,
+        "Restart a kept terminal in place using its recovery command, preserving its children. Returns after wake.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable", "spawn_failed"];
     "terminal.sleep_options" => terminal_sleep_options, SleepOptionsParams => Public,
         "Set the terminal sleep timeout override or hold; null resets and an absent field is unchanged.", errors ["not_found", "machine_unknown", "unavailable"];
     "terminal.label" => terminal_label, LabelParams => LabelResult,
@@ -492,7 +494,12 @@ async fn terminal_wake(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcEr
     core.core.wake_terminal(id).await.map(Public)
 }
 
-fn sleep_options_data(t: &Terminal) -> serde_json::Value {
+async fn terminal_restart(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {
+    let id = resolve(core, &p.terminal)?;
+    core.core.restart_terminal(id).await.map(Public)
+}
+
+pub(crate) fn sleep_options_data(t: &Terminal) -> serde_json::Value {
     json!({
         "sleep_after": t.sleep_after,
         "effective_sleep_after": t.effective_sleep_after,
@@ -625,11 +632,7 @@ async fn terminal_send(core: Ctx<'_>, p: SendParams) -> Result<SendResult, RpcEr
     let timeout = wait_timeout(core, p.timeout)?; // checked before anything is typed
     let id = resolve(core, &p.terminal)?;
     let text = core.tagged(p.caller.as_deref(), id, &p.text, false);
-    let needs_wake =
-        core.lock().reg.terminals.get(&id).is_some_and(|t| matches!(t.state.as_str(), "asleep" | "waking"));
-    if needs_wake {
-        core.core.wake_terminal(id).await?;
-    }
+    core.core.wake_for_send(id).await?;
     let sent = core.send(id, &text, p.force, p.only_if.map(|w| word(&w)).as_deref()).await?;
     if let Some(child) = p.caller.as_deref().and_then(crate::terminals::parse_id) {
         let mut st = core.lock();
