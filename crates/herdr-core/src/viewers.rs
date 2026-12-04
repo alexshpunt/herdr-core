@@ -33,6 +33,7 @@ pub struct Viewer {
     pub conn: Arc<Conn>,
     pub channel: u32,
     pub observe: bool,
+    pub(crate) input_rejections: bool,
     resize_notifications: bool,
     repaint_pending: bool,
     size: (u16, u16),
@@ -62,6 +63,7 @@ fn rgb(hex: &Option<String>) -> Option<Rgb> {
 pub struct AttachRequest {
     pub observe: bool,
     pub resize_notifications: bool,
+    pub input_rejections: bool,
     pub history: usize,
     pub size: (u16, u16),
     pub display: Display,
@@ -96,12 +98,16 @@ impl Core {
                 format!("read what it left: hc read {}", crate::terminals::address(id)),
             ));
         }
+        if !req.observe && !req.input_rejections {
+            st.check_input_fence(id)?;
+        }
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
         st.viewers.entry(id).or_default().push(Viewer {
             conn: conn.clone(),
             channel,
             observe: req.observe,
+            input_rejections: req.input_rejections,
             resize_notifications: req.observe && req.resize_notifications,
             repaint_pending: false,
             size: req.size,
@@ -338,6 +344,15 @@ impl Core {
                 return;
             }
             if !automatic && !bytes.is_empty() {
+                if st.reg.terminals[&id].input_fence.is_some() {
+                    let notice = b"Terminal input was not sent: Pi is switching views or using GUI v2.";
+                    conn.with(|out| out.control(crate::wire::encode(channel, crate::wire::INPUT_REJECTED, notice)));
+                    return;
+                }
+                // A key received before commit wins. Forward it to the old Pi and make commit fail.
+                if st.gates.get_mut(&id).is_some_and(|gate| gate.fence.take().is_some()) {
+                    self.changed.notify_waiters();
+                }
                 st.reg.terminals.get_mut(&id).expect("viewer terminal").activity_ms = crate::runtime::now_ms();
             }
             let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);

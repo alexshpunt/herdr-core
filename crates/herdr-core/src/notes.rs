@@ -55,7 +55,7 @@ fn last_lines(text: &str) -> Vec<String> {
 /// it), with a program to type into. A working agent takes typed text as a
 /// message, like any steer.
 fn can_take_note(t: &Terminal) -> bool {
-    t.is_live() && t.reported && !blocked(t) && t.check_program().is_ok()
+    t.is_live() && t.reported && t.input_fence.is_none() && !blocked(t) && t.check_program().is_ok()
 }
 
 /// `t7 reviewer`: address, then name or template.
@@ -268,7 +268,10 @@ impl Core {
         let enabled = self.notes_on();
         loop {
             let ready = |st: &State| {
-                st.reg.terminals.get(&parent).is_none_or(|t| t.state == "finished" || (t.is_live() && can_take_note(t)))
+                st.reg
+                    .terminals
+                    .get(&parent)
+                    .is_none_or(|t| t.state == "finished" || (can_take_note(t) && st.check_input_fence(parent).is_ok()))
             };
             while !self.wait_for(Duration::from_secs(60), ready).await {}
             let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.state != "finished");

@@ -21,6 +21,8 @@ pub const FOCUS: u8 = 4;
 pub const FACTS: u8 = 5;
 /// Viewer → core: terminal-generated replies, not human activity.
 pub const AUTOMATIC_INPUT: u8 = 6;
+/// Core → viewer: an input packet was not delivered, with a UTF-8 explanation.
+pub const INPUT_REJECTED: u8 = 7;
 
 /// Credit a stream starts with before the viewer acknowledges anything.
 pub const WINDOW: usize = 256 * 1024;

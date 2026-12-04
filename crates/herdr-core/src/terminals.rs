@@ -19,6 +19,13 @@ fn default_sleep_source() -> String {
     "machine".into()
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct InputFence {
+    pub nonce: String,
+    /// Restore the old launch policy if the original process cancels before replacing itself.
+    pub previous_recover: Option<Vec<String>>,
+}
+
 // When a field is saved through `save_facts` or `save_soon`, include it in
 // `runtime::registry_store::TerminalFacts` so it survives without a full checkpoint.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -39,6 +46,9 @@ pub struct Terminal {
     /// Its program is the recovery command: when it ends, the shell starts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovering: bool,
+    /// Committed PTY fence for an in-place process replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_fence: Option<InputFence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_cwd: Option<String>,
     /// Only caller overrides, never the inherited core environment.
@@ -338,6 +348,7 @@ impl Registry {
                 keep: new.keep,
                 recover: None,
                 recovering: false,
+                input_fence: None,
                 last_cwd: None,
                 restart_env: BTreeMap::new(),
                 restart_after_ms: 0,
@@ -527,6 +538,7 @@ const PRIVATE: &[&str] = &[
     "restart_delay_ms",
     "program_started_ms",
     "recovering",
+    "input_fence",
     "activity_ms",
     "sleeping",
 ];

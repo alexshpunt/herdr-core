@@ -464,6 +464,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     conn.with(|out| out.ordered_resize(*here, &payload));
                 }
             }
+            (there, wire::INPUT_REJECTED) => {
+                if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
+                    conn.with(|out| out.control(wire::encode(*here, wire::INPUT_REJECTED, &payload)));
+                }
+            }
             (there, wire::CLOSE) => {
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).remove(&there) {
                     core.lock().relayed.remove(&(conn_key(&conn), here));

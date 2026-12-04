@@ -257,6 +257,7 @@ impl Core {
         // Nothing printed since a read that covers this one: answer from memory.
         let ready = |st: &crate::runtime::State| -> Result<Option<Answer>, ()> {
             let t = st.reg.terminals.get(&id).filter(|t| t.is_live() && !t.sleeping).ok_or(())?;
+            st.check_input_fence(id).map_err(|_| ())?;
             let screen = st.screens.get(&id).ok_or(())?;
             let busy = t.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"));
             if !screen.alt_screen() || busy || screen.wheel(true).is_empty() {

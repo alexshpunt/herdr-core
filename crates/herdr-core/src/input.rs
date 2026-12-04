@@ -41,6 +41,7 @@ pub struct Gate {
     last_human: Option<Instant>,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
+    pub(crate) fence: Option<(String, tokio::time::Instant)>,
     /// Dropped with the gate when the program is restarted.
     delivery: Option<oneshot::Sender<()>>,
     held: Vec<u8>,
@@ -69,6 +70,9 @@ pub struct SavedGate {
 }
 
 impl Gate {
+    pub(crate) fn can_fence(&self) -> bool {
+        !self.busy && !self.pasting && self.sequence.is_empty()
+    }
     pub(crate) fn busy(&self) -> bool {
         self.busy
     }
@@ -391,8 +395,11 @@ impl Core {
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
         let draft = draft_timeout(&self.paths.config);
-        let queue = self.lock().queues.entry(id).or_default().clone();
-        let sends = self.lock().sends.entry(id).or_default().clone();
+        let (queue, sends) = {
+            let mut st = self.lock();
+            st.check_input_fence(id)?;
+            (st.queues.entry(id).or_default().clone(), st.sends.entry(id).or_default().clone())
+        };
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
         let (out, steps, _turn, mut delivery) = 'waiting: loop {
             if submits {
@@ -412,6 +419,7 @@ impl Core {
                 }
                 let left = {
                     let mut st = self.lock();
+                    st.check_input_fence(id)?;
                     let finished = || {
                         RpcError::new(
                             "finished",

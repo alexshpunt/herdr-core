@@ -28,12 +28,14 @@ pub const FEATURES: &[&str] = &[
     "exec_stream",
     "terminal_get_fields",
     "terminal_label_return_record",
+    "terminal_input_fence",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod input_fence;
 mod put;
 mod run;
 mod terminal_replies;
@@ -102,6 +104,9 @@ methods! { Ctx<'_>;
     "terminal.get" => terminal_get, GetParams => GetResult,
         "One terminal's facts, including its state and effective sleep timeout. With fields, return only those public fields present in the record.",
         errors ["not_found", "machine_unknown", "invalid_params"];
+    "terminal.input_fence" => input_fence::terminal_input_fence, input_fence::Params => Empty,
+        "Fence PTY input for a kept Linux process replacing itself in place. Local terminal owner only. Prepare inserts a marker after already forwarded bytes, commit requires its receipt, and ready releases a committed fence.",
+        errors ["not_found", "unavailable", "invalid_params"];
     "terminal.process" => terminal_process, ProcessParams => ProcessResult,
         "Register a live process instance or check whether a registered process is in a terminal's foreground. A null result means observation was unavailable.",
         errors ["not_found", "machine_unknown", "invalid_params"];
@@ -614,6 +619,7 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     let req = crate::viewers::AttachRequest {
         observe: p.observe,
         resize_notifications: p.resize_notifications,
+        input_rejections: p.input_rejections,
         history: p.history,
         size: (p.cols, p.rows),
         display: p.display,
