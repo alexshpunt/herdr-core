@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod restart;
 mod terminal_replies;
 
 #[tokio::test]

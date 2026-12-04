@@ -256,7 +256,7 @@ impl Core {
     pub async fn stitch(&self, id: u32, lines: usize) -> Option<Answer> {
         // Nothing printed since a read that covers this one: answer from memory.
         let ready = |st: &crate::runtime::State| -> Result<Option<Answer>, ()> {
-            let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or(())?;
+            let t = st.reg.terminals.get(&id).filter(|t| t.is_live() && !t.sleeping).ok_or(())?;
             let screen = st.screens.get(&id).ok_or(())?;
             let busy = t.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"));
             if !screen.alt_screen() || busy || screen.wheel(true).is_empty() {
@@ -285,7 +285,9 @@ impl Core {
         }
         let result = self.scroll_and_read(id, lines).await;
         let mut st = self.lock();
-        st.stitching.remove(&id);
+        if !st.stitching.remove(&id) {
+            return None;
+        }
         let held = st.gates.entry(id).or_default().set_busy(false);
         if let Some(link) = st.link(id) {
             link.input(id, &held);
@@ -437,13 +439,19 @@ impl Core {
 
     fn wheel(&self, id: u32, up: bool, notches: usize) {
         let st = self.lock();
-        if let (Some(screen), Some(link)) = (st.screens.get(&id), st.link(id)) {
+        if st.stitching.contains(&id)
+            && let (Some(screen), Some(link)) = (st.screens.get(&id), st.link(id))
+        {
             link.input(id, &screen.wheel(up).repeat(notches));
         }
     }
 
     fn rows(&self, id: u32) -> Option<Vec<String>> {
-        self.lock().screens.get(&id).map(|s| s.screen_rows())
+        let st = self.lock();
+        if !st.stitching.contains(&id) {
+            return None;
+        }
+        st.screens.get(&id).map(|s| s.screen_rows())
     }
 
     /// A person pressed a key: stop scrolling (the key goes in after we put the view back).
@@ -456,6 +464,9 @@ impl Core {
         loop {
             let quiet = {
                 let st = self.lock();
+                if !st.stitching.contains(&id) {
+                    return None;
+                }
                 let sync = st.screens.get(&id).is_some_and(|s| s.dec_mode(2026));
                 st.last_output.get(&id).is_none_or(|t| t.elapsed() >= SETTLE) && !sync
             };
@@ -490,6 +501,9 @@ impl Core {
             }
             let (printed, quiet) = {
                 let st = self.lock();
+                if !st.stitching.contains(&id) {
+                    return None;
+                }
                 let sync = st.screens.get(&id).is_some_and(|s| s.dec_mode(2026));
                 let quiet = st.last_output.get(&id).is_none_or(|t| t.elapsed() >= SETTLE) && !sync;
                 (st.output_seq.get(&id).copied() != seen, quiet)

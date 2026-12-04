@@ -1219,6 +1219,10 @@
             "description": "Whether the program ever sent a 7501 report.",
             "type": "boolean"
           },
+          "restartable": {
+            "description": "Whether a kept terminal with a recovery command can be restarted now.",
+            "type": "boolean"
+          },
           "rm": {
             "default": false,
             "description": "Removed right after it exits (once a waiting parent has the exit code).",
@@ -1359,7 +1363,8 @@
           "created_ms",
           "screen",
           "cols",
-          "rows"
+          "rows",
+          "restartable"
         ],
         "type": "object"
       },
@@ -1836,6 +1841,10 @@
             "description": "Whether the program ever sent a 7501 report.",
             "type": "boolean"
           },
+          "restartable": {
+            "description": "Whether a kept terminal with a recovery command can be restarted now.",
+            "type": "boolean"
+          },
           "rm": {
             "default": false,
             "description": "Removed right after it exits (once a waiting parent has the exit code).",
@@ -1965,12 +1974,14 @@
           "created_ms",
           "screen",
           "cols",
-          "rows"
+          "rows",
+          "restartable"
         ],
         "type": "object"
       },
       "TerminalField": {
         "enum": [
+          "restartable",
           "address",
           "name",
           "labels",
@@ -3165,6 +3176,77 @@
         }
       ],
       "name": "terminal.wake",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Who is calling; a parent looking at its child has seen its news.",
+          "name": "caller",
+          "required": false,
+          "schema": {
+            "description": "Who is calling; a parent looking at its child has seen its news.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "The terminal: `t7`, a name, or `machine/t7`.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "The terminal: `t7`, a name, or `machine/t7`.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Restart a kept terminal in place using its recovery command, preserving its children. Returns after wake.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_eligible"
+          },
+          "message": "not_eligible"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        }
+      ],
+      "name": "terminal.restart",
       "paramStructure": "by-name",
       "params": [
         {

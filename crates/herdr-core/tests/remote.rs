@@ -79,6 +79,28 @@ fn terminal_reply_options_apply_on_the_destination() {
 }
 
 #[test]
+fn restart_runs_on_the_owning_core_and_updates_the_relay_record() {
+    let (remote, local) = with_rohan();
+    let terminal = run(&remote, &["--keep", "sleep", "100"]);
+    let address = format!("rohan/{terminal}");
+    let snapshot =
+        || local.connect().call(1, "events.subscribe", json!({"terminal": address}))["result"]["terminals"][0].clone();
+    wait_until("plain kept terminal in relay snapshot", || snapshot()["restartable"] == false);
+    remote.json(&["keep", &terminal, "--", "sleep", "100"]);
+    wait_until("terminal with recovery in relay snapshot", || snapshot()["restartable"] == true);
+    let before = snapshot();
+    let after = local.json(&["restart", &address]);
+    assert_eq!(after["address"], address);
+    assert_eq!(after["state"], "live");
+    assert_ne!(after["pid"], before["pid"]);
+    wait_until("new program in relay snapshot", || snapshot()["pid"] == after["pid"]);
+    assert_eq!(snapshot()["restartable"], true);
+    assert_eq!(get(&remote, &terminal)["pid"], after["pid"]);
+    remote.json(&["kill", &terminal]);
+    wait_until("finished terminal becomes ineligible in relay snapshot", || snapshot()["restartable"] == false);
+}
+
+#[test]
 fn remote_snapshots_follow_sleep_wake_and_sleep_options() {
     let (remote, local) = with_rohan();
     let terminal = run(&remote, &["--keep", "sh", "-c", "echo before-sleep; exec sleep 100"]);
