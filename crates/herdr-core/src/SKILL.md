@@ -403,12 +403,13 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   The shell starts when it ends (`lost` with reason `recovered`). A program
   can set its own command: `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`.
   `--no-recover` or `--off` forgets it. Clients can read it: no secrets.
-- Idle, done, or unreported kept terminals with recovery, no live child and
-  no hold sleep after 900 seconds of inactivity. `hc sleep <t>` sleeps now:
-  input is refused and reads show a frozen screen. `hc wake <t>` or `hc send`
-  wakes it. `wake_attempt_id` identifies the current or last failed attempt and
-  is in `waking`, `woke` and `wake_failed`. It clears on success; reattach after
-  `woke`. Sleep and failed attempt IDs survive broker restarts.
+- Idle, done, or unreported kept terminals with recovery, no live child and no hold sleep after 900 seconds of inactivity.
+  `hc sleep <t>` freezes the screen and refuses input; `hc wake <t>` or `hc send` wakes it. Reattach after `woke`.
+  `wake_attempt_id` identifies the current or last failed attempt (`waking`, `woke`, `wake_failed`) and clears on success.
+  Sleep and failed attempt IDs survive restarts. A live or waking child gives `not_eligible` with `reason: "live_child"`,
+  `blocker_count`, and `blocker: {terminal, name, program}` (RPC `error.data` or CLI `error` with `--json`; absent on older cores).
+  The blocker is the first local child by number, or first mirror by address. Its address is as seen by the caller.
+  Name and program can be null; program is the foreground executable basename or the basename of `argv[0]`, without arguments.
 - `hc restart <t>` runs a kept terminal's recovery command in place, even
   while busy or held. It clears the hold and interrupts active input without
   ending child terminals. An asleep terminal wakes normally; on launch failure

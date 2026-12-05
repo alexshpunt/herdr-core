@@ -3191,7 +3191,7 @@
       }
     },
     {
-      "description": "Put an eligible kept terminal to sleep; its screen and record remain.",
+      "description": "Put an eligible kept terminal to sleep; its screen and record remain. A live or waking child gives a `not_eligible` error with `data.reason: live_child`, `data.blocker_count` (number of live or waking children), and `data.blocker: {terminal, name, program}` (the first local child by terminal number, otherwise the first mirrored child by address). The address is as seen by the caller; name and program may be null. Program is the foreground executable basename, or the basename of argv[0] if unknown, never its path or arguments.",
       "errors": [
         {
           "code": -32000,

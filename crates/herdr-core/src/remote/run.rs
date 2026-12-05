@@ -101,7 +101,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
             format!("{}'s hc is older and has no {method}", m.name),
             format!("hc machine update {}", m.name),
         ),
-        _ => e,
+        _ => address::localize_error(core, &m.name, e),
     })?;
     // Document contents are opaque: address-shaped keys belong to the client.
     Ok(if method.starts_with("doc.") { reply } else { localize(core, &m.name, &[], reply) })

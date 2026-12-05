@@ -233,7 +233,9 @@ fn fail(err: &RpcError, json: bool) -> i32 {
     if err.kind == "cancelled" {
         // Esc in the picker: nothing to report.
     } else if json {
-        let body = json!({"error": {"kind": err.kind, "message": err.message, "hint": err.hint}});
+        let mut error = err.data();
+        error["message"] = err.message.as_str().into();
+        let body = json!({"error": error});
         eprintln!("{body}");
     } else {
         eprintln!("error: {}", err.message);
