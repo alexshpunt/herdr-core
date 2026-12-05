@@ -1,7 +1,22 @@
 //! JSON-RPC 2.0 envelopes, errors with stable kinds, and the method table macro.
 
-use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
+
+const LIVE_CHILD: &str = "live_child";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LiveChildBlocker {
+    pub terminal: String,
+    pub name: Option<String>,
+    pub program: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LiveChildRefusal {
+    pub blocker: LiveChildBlocker,
+    pub blocker_count: usize,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RpcError {
@@ -9,14 +24,15 @@ pub struct RpcError {
     pub kind: String,
     pub message: String,
     pub hint: String,
+    pub(crate) live_child: Option<Box<LiveChildRefusal>>,
 }
 
 impl RpcError {
     pub fn new(kind: &str, message: impl Into<String>, hint: impl Into<String>) -> Self {
-        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into() }
+        RpcError { code: -32000, kind: kind.into(), message: message.into(), hint: hint.into(), live_child: None }
     }
     fn protocol(code: i64, kind: &str, message: impl Into<String>) -> Self {
-        RpcError { code, kind: kind.into(), message: message.into(), hint: "see `hc schema`".into() }
+        RpcError { code, ..Self::new(kind, message, "see `hc schema`") }
     }
     pub fn parse_error(message: impl Into<String>) -> Self {
         Self::protocol(-32700, "parse_error", message)
@@ -35,19 +51,37 @@ impl RpcError {
         self
     }
     pub fn internal(message: impl Into<String>) -> Self {
-        RpcError { code: -32603, kind: "internal".into(), message: message.into(), hint: String::new() }
+        RpcError { code: -32603, ..Self::new("internal", message, "") }
+    }
+
+    pub(crate) fn data(&self) -> Value {
+        let mut data = json!({"kind": self.kind, "hint": self.hint});
+        if let Some(refusal) = &self.live_child {
+            data["reason"] = LIVE_CHILD.into();
+            data["blocker"] = json!(refusal.blocker);
+            data["blocker_count"] = refusal.blocker_count.into();
+        }
+        data
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"code": self.code, "message": self.message, "data": {"kind": self.kind, "hint": self.hint}})
+        json!({"code": self.code, "message": self.message, "data": self.data()})
     }
 
     pub fn from_json(v: &Value) -> RpcError {
+        let data = &v["data"];
+        let kind = data["kind"].as_str().unwrap_or("internal");
+        let live_child = if kind == "not_eligible" && data["reason"] == LIVE_CHILD {
+            LiveChildRefusal::deserialize(data).ok().map(Box::new)
+        } else {
+            None
+        };
         RpcError {
             code: v["code"].as_i64().unwrap_or(-32603),
-            kind: v["data"]["kind"].as_str().unwrap_or("internal").into(),
+            kind: kind.into(),
             message: v["message"].as_str().unwrap_or_default().into(),
-            hint: v["data"]["hint"].as_str().unwrap_or_default().into(),
+            hint: data["hint"].as_str().unwrap_or_default().into(),
+            live_child,
         }
     }
 

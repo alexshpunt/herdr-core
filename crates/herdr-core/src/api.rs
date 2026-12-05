@@ -119,7 +119,7 @@ methods! { Ctx<'_>;
     "terminal.keep" => terminal_keep, KeepParams => Public,
         "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. `recover` sets an argv that runs once instead of that shell after the next loss, then the shell; absent leaves it, empty forgets it. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable"];
     "terminal.sleep" => terminal_sleep, TerminalParams => Public,
-        "Put an eligible kept terminal to sleep; its screen and record remain.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable"];
+        "Put an eligible kept terminal to sleep; its screen and record remain. A live or waking child gives a `not_eligible` error with `data.reason: live_child`, `data.blocker_count` (number of live or waking children), and `data.blocker: {terminal, name, program}` (the first local child by terminal number, otherwise the first mirrored child by address). The address is as seen by the caller; name and program may be null. Program is the foreground executable basename, or the basename of argv[0] if unknown, never its path or arguments.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable"];
     "terminal.wake" => terminal_wake, TerminalParams => Public,
         "Wake a sleeping terminal using its recovery command.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable", "spawn_failed"];
     "terminal.restart" => terminal_restart, TerminalParams => Public,

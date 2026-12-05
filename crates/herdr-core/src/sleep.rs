@@ -1,6 +1,6 @@
 //! Deliberate sleep, wake and restart of recoverable kept terminals.
 use crate::holder_proto as proto;
-use crate::rpc::RpcError;
+use crate::rpc::{LiveChildBlocker, LiveChildRefusal, RpcError};
 use crate::runtime::{Core, State, WakeReceiver, now_ms};
 use serde_json::json;
 use std::sync::Arc;
@@ -23,26 +23,69 @@ fn eligible(st: &State, id: u32) -> Result<(), RpcError> {
         Some("input is being delivered")
     } else if t.status.as_ref().is_some_and(|s| !matches!(s.state.as_str(), "idle" | "done")) {
         Some("its status is not idle or done")
-    } else if st.reg.terminals.values().any(|child| {
-        child.parent.as_deref() == Some(t.address.as_str()) && matches!(child.state.as_str(), "live" | "waking")
-    }) || st
-        .mirrors
-        .values()
-        .flat_map(|m| m.values())
-        .any(|child| child["parent"] == t.address && matches!(child["state"].as_str(), Some("live" | "waking")))
-    {
-        Some("it has a live child")
     } else {
         None
     };
-    match why {
-        Some(reason) => Err(RpcError::new(
-            "not_eligible",
-            format!("{} cannot sleep: {reason}", t.address),
-            "try again when it is idle",
-        )),
-        None => Ok(()),
+    let refusal = |reason| {
+        RpcError::new("not_eligible", format!("{} cannot sleep: {reason}", t.address), "try again when it is idle")
+    };
+    if let Some(reason) = why {
+        return Err(refusal(reason));
     }
+    if let Some(details) = live_children(st, &t.address) {
+        let mut err = refusal("it has a live child");
+        err.live_child = Some(Box::new(details));
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn live_children(st: &State, parent: &str) -> Option<LiveChildRefusal> {
+    // The local registry is keyed by numeric terminal ID. Mirrors are grouped
+    // by machine ID, so compare their caller-visible addresses explicitly.
+    let mut local =
+        st.reg.terminals.values().filter(|child| {
+            child.parent.as_deref() == Some(parent) && matches!(child.state.as_str(), "live" | "waking")
+        });
+    let first_local = local.next();
+    let mut blocker_count = usize::from(first_local.is_some()) + local.count();
+    let first_mirrored = st
+        .mirrors
+        .values()
+        .flat_map(|records| records.iter())
+        .filter(|(_, child)| child["parent"] == parent && matches!(child["state"].as_str(), Some("live" | "waking")))
+        .inspect(|_| blocker_count += 1)
+        .min_by_key(|(address, _)| *address);
+    let blocker = if let Some(child) = first_local {
+        LiveChildBlocker {
+            terminal: child.address.clone(),
+            name: child.name.clone(),
+            program: blocker_program(
+                child.foreground.as_ref().map(|f| f.name.as_str()),
+                child.argv.first().map(String::as_str),
+            ),
+        }
+    } else {
+        let (address, child) = first_mirrored?;
+        LiveChildBlocker {
+            terminal: address.clone(),
+            name: child["name"].as_str().map(String::from),
+            program: blocker_program(child["foreground"]["name"].as_str(), child["argv"][0].as_str()),
+        }
+    };
+    Some(LiveChildRefusal { blocker, blocker_count })
+}
+
+fn blocker_program(foreground: Option<&str>, argv0: Option<&str>) -> Option<String> {
+    fn basename(path: &str) -> Option<&str> {
+        // A mirrored process can use a different path syntax from this core.
+        let path = match path.as_bytes() {
+            [drive, b':', ..] if drive.is_ascii_alphabetic() => &path[2..],
+            _ => path,
+        };
+        path.rsplit(['/', '\\']).next().filter(|name| !matches!(*name, "" | "." | ".."))
+    }
+    foreground.and_then(basename).or_else(|| argv0.and_then(basename)).map(String::from)
 }
 
 impl Core {
@@ -425,5 +468,21 @@ impl Core {
                 tokio::spawn(self.clone().finish_sleep_task(id));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::blocker_program;
+
+    #[test]
+    fn child_program_is_only_a_basename_even_for_nonlocal_paths() {
+        assert_eq!(
+            blocker_program(Some(r"C:\path/private\watcher.exe"), Some("/bin/launcher")).as_deref(),
+            Some("watcher.exe")
+        );
+        assert_eq!(blocker_program(None, Some(r"C:\path\my app.exe")).as_deref(), Some("my app.exe"));
+        assert_eq!(blocker_program(None, Some("C:watcher.exe")).as_deref(), Some("watcher.exe"));
+        assert_eq!(blocker_program(None, None), None);
     }
 }

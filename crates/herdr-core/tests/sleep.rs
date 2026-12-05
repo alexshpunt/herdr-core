@@ -1,5 +1,7 @@
 #![cfg(unix)]
 mod common;
+#[path = "sleep/remote.rs"]
+mod remote;
 use common::*;
 #[tokio::test]
 async fn changing_machine_timeout_concurrently_with_terminal_options_keeps_the_new_default() {
@@ -355,6 +357,90 @@ fn a_hold_and_a_live_child_each_prevent_sleep() {
     assert_eq!(s.err(&["sleep", &parent]).1["error"]["kind"], "not_eligible");
     s.json(&["kill", &child]);
     assert_eq!(s.json(&["sleep", &parent])["state"], "asleep");
+}
+
+#[test]
+fn sleep_refusal_names_the_first_live_child_without_its_arguments() {
+    use serde_json::json;
+    let s = Session::new();
+    let parent = run(&s, &["--keep", "sleep", "100"]);
+    s.json(&["keep", &parent, "--", "sleep", "100"]);
+    let mut rpc = s.connect();
+    let refusal = |rpc: &mut Conn| rpc.call(1, "terminal.sleep", json!({"terminal": parent}))["error"].clone();
+
+    rpc.call(1, "terminal.sleep_options", json!({"terminal": parent, "hold": true}));
+    assert_eq!(refusal(&mut rpc)["data"], json!({"kind": "not_eligible", "hint": "try again when it is idle"}));
+    rpc.call(1, "terminal.sleep_options", json!({"terminal": parent, "hold": false}));
+
+    let shell = "/bin/sh";
+    let sentinel = "argument-must-stay-private";
+    let first = run(&s, &["--parent", &parent, "--name", "worker", shell, "-c", "exec /bin/sleep 100", sentinel]);
+    // Cross t9/t10 so lexicographic sorting would select the wrong child.
+    for _ in 3..10 {
+        s.json(&["run", "true"]);
+    }
+    let second = run(&s, &["--parent", &parent, "sleep", "100"]);
+    wait_until("child foreground changed from sh to sleep", || get(&s, &first)["foreground"]["name"] == "sleep");
+
+    let error = refusal(&mut rpc);
+    assert_eq!(
+        error["data"],
+        json!({
+            "kind": "not_eligible",
+            "hint": "try again when it is idle",
+            "reason": "live_child",
+            "blocker": {"terminal": first, "name": "worker", "program": "sleep"},
+            "blocker_count": 2
+        }),
+    );
+    let (exit, cli) = s.err(&["sleep", &parent, "--json"]);
+    assert_eq!(exit, 1);
+    let mut expected = error["data"].clone();
+    expected["message"] = error["message"].clone();
+    assert_eq!(cli, json!({"error": expected}));
+    for body in [error.to_string(), cli.to_string()] {
+        assert!(!body.contains(sentinel), "{body}");
+        assert!(!body.contains("/bin/"), "{body}");
+    }
+
+    s.json(&["kill", &first]);
+    let remaining = refusal(&mut rpc);
+    assert_eq!(remaining["data"]["blocker"], json!({"terminal": second, "name": null, "program": "sleep"}));
+    assert_eq!(remaining["data"]["blocker_count"], 1);
+}
+
+#[test]
+fn a_waking_child_blocks_sleep_with_its_argv0_if_it_has_no_foreground() {
+    use serde_json::json;
+    let s = Session::new();
+    let parent = run(&s, &["--keep", "sleep", "100"]);
+    s.json(&["keep", &parent, "--", "sleep", "100"]);
+    let child = run(&s, &["--keep", "--parent", &parent, "/bin/sleep", "100"]);
+    s.json(&["keep", &child, "--", "/bin/sleep", "100"]);
+    s.json(&["sleep", &child]);
+
+    // Hold the real wake between reservation and the holder's spawn acknowledgement.
+    struct FrozenHolder(i32);
+    impl Drop for FrozenHolder {
+        fn drop(&mut self) {
+            unsafe { libc::kill(self.0, libc::SIGCONT) };
+        }
+    }
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap() as i32;
+    std::thread::scope(|scope| {
+        assert_eq!(unsafe { libc::kill(holder, libc::SIGSTOP) }, 0);
+        let frozen = FrozenHolder(holder);
+        let wake = scope.spawn(|| s.json(&["wake", &child]));
+        wait_until("child is waking without a foreground", || {
+            let record = get(&s, &child);
+            record["state"] == "waking" && record["foreground"].is_null()
+        });
+        let result = s.connect().call(1, "terminal.sleep", json!({"terminal": parent}));
+        assert_eq!(result["error"]["data"]["blocker"], json!({"terminal": child, "name": null, "program": "sleep"}));
+        assert_eq!(result["error"]["data"]["blocker_count"], 1);
+        drop(frozen);
+        assert_eq!(wake.join().unwrap()["state"], "live");
+    });
 }
 
 #[test]
