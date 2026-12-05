@@ -900,8 +900,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine rename", "machine.rename"),
     ("machine rm", "machine.rm"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// Methods without a command. The input fence is called by a kept process
+/// that replaces itself in place.
 pub const API_ONLY: &[&str] = &[
     "hello",
     "doc.get",
@@ -910,6 +910,7 @@ pub const API_ONLY: &[&str] = &[
     "doc.list",
     "server.sleep_settings",
     "server.stats",
+    "terminal.input_fence",
     "terminal.sleep_options",
     "machine.exec_stream",
     "terminal.put_begin",

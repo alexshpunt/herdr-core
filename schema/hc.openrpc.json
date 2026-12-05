@@ -577,6 +577,27 @@
         ],
         "type": "object"
       },
+      "InputFence": {
+        "properties": {
+          "nonce": {
+            "type": "string"
+          },
+          "previous_recover": {
+            "description": "Restore the old launch policy if the original process cancels before replacing itself.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "nonce"
+        ],
+        "type": "object"
+      },
       "InterruptResult": {
         "properties": {
           "key": {
@@ -950,6 +971,15 @@
           "other_calls"
         ],
         "type": "object"
+      },
+      "Operation": {
+        "enum": [
+          "prepare",
+          "commit",
+          "cancel",
+          "ready"
+        ],
+        "type": "string"
       },
       "ProcessResult": {
         "properties": {
@@ -2816,6 +2846,94 @@
       }
     },
     {
+      "description": "Fence PTY input for a kept Linux process replacing itself in place. Local terminal owner only. Prepare inserts a marker after already forwarded bytes, commit requires its receipt, and ready releases a committed fence.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        }
+      ],
+      "name": "terminal.input_fence",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "name": "nonce",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "operation",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Operation"
+          }
+        },
+        {
+          "name": "pid",
+          "required": true,
+          "schema": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "Set on commit, not prepare: a rejected handoff leaves the prior recovery policy alone.",
+          "name": "recover",
+          "required": false,
+          "schema": {
+            "description": "Set on commit, not prepare: a rejected handoff leaves the prior recovery policy alone.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "scope",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Empty"
+        }
+      }
+    },
+    {
       "description": "Register a live process instance or check whether a registered process is in a terminal's foreground. A null result means observation was unavailable.",
       "errors": [
         {
@@ -3573,6 +3691,16 @@
             "format": "uint",
             "minimum": 0,
             "type": "integer"
+          }
+        },
+        {
+          "description": "Writable viewer can show INPUT_REJECTED if an in-place switch wins the input race.",
+          "name": "input_rejections",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Writable viewer can show INPUT_REJECTED if an in-place switch wins the input race.",
+            "type": "boolean"
           }
         },
         {
