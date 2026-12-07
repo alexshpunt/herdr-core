@@ -28,11 +28,13 @@ while ((Get-Date) -lt $deadline -and !(Test-Path -LiteralPath (Join-Path $box 's
         $answer = Join-Path $box "resp-$number.json"
         try {
             $spec = Get-Content -Raw -LiteralPath $file.FullName | ConvertFrom-Json
-            $appEnv = @{}
-            foreach ($name in $system) { $value = [Environment]::GetEnvironmentVariable($name); if ($value) { $appEnv[$name] = $value } }
-            $appEnv['PATH'] = "$($appEnv['SystemRoot'])\System32;$($appEnv['SystemRoot']);$($appEnv['SystemRoot'])\System32\Wbem;$($appEnv['SystemRoot'])\System32\WindowsPowerShell\v1.0"
-            $appEnv['TEMP'] = $temp; $appEnv['TMP'] = $temp
-            foreach ($property in $spec.env.PSObject.Properties) { $appEnv[$property.Name] = [string]$property.Value }
+            # A typed dictionary: the C# side reads plain strings, and a PowerShell hashtable can hand it wrapped objects.
+            $appEnv = New-Object 'System.Collections.Generic.Dictionary[string,string]'
+            foreach ($name in $system) { $value = [Environment]::GetEnvironmentVariable($name); if ($value) { $appEnv[[string]$name] = [string]$value } }
+            $root = $appEnv['SystemRoot']
+            $appEnv['PATH'] = "$root\System32;$root;$root\System32\Wbem;$root\System32\WindowsPowerShell\v1.0"
+            $appEnv['TEMP'] = [string]$temp; $appEnv['TMP'] = [string]$temp
+            foreach ($property in $spec.env.PSObject.Properties) { $appEnv[[string]$property.Name] = [string]$property.Value }
             $appPid = [PrivateDesktop]::StartApp($Id, [string]$spec.image, [string]$spec.cwd, $appEnv)
             Write-Json $answer ([ordered]@{ ok=$true; pid=$appPid })
         } catch {
