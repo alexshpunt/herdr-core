@@ -8,6 +8,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export { sleep };
 
 /** conductor -> manager A (TUI) -> executors 1 (TUI) and 2 (GUI v2); conductor -> manager B (GUI v2) -> executor 3 (TUI). */
+export const depthOf = spec => (spec.parent === null ? 0 : spec.parent === 'cond' ? 1 : 2);
 export const LAYOUT = [
   { name: 'cond', mode: 'tui', parent: null, space: 'spc-main', tab: 'tab-conductor' },
   { name: 'mgra', mode: 'tui', parent: 'cond', space: 'spc-a', tab: 'tab-manager-a' },
@@ -19,8 +20,7 @@ export const LAYOUT = [
 
 /** The flags a Herdr launch gives an agent (they are part of what a recovery command must keep). */
 function herdrFlags(spec) {
-  const depth = spec.parent === null ? 0 : spec.parent === 'cond' ? 1 : 2;
-  return ['--herdr-workflow-model', 'fake/fake-1', '--herdr-workflow-thinking', 'off', '--herdr-depth', String(depth)];
+  return ['--herdr-workflow-model', 'fake/fake-1', '--herdr-workflow-thinking', 'off', '--herdr-depth', String(depthOf(spec))];
 }
 
 function runArgs(w, spec, program) {
@@ -35,11 +35,13 @@ export async function launchFleet(w, layout, { guiLauncher } = {}) {
   for (const spec of layout) {
     mkdirSync(join(w.projects, spec.name), { recursive: true });
     const gui = spec.mode === 'gui' && guiLauncher ? guiLauncher(w, spec) : undefined;
-    const program = gui ?? [process.execPath, w.piCli, '--model', 'fake/fake-1', '--thinking', 'off', ...herdrFlags(spec)];
+    const program = gui?.program ?? [process.execPath, w.piCli, '--model', 'fake/fake-1', '--thinking', 'off', ...herdrFlags(spec)];
     if (w.launch === 'api') {
       // As the App launches: through the API, with the launcher's environment as `env` (kept as the terminal's restart_env).
+      // A GUI v2 stand-in gets only what the App's environment has besides Pi's own variables: Pi's variables come from
+      // the stand-in itself, as they come from a running Pi, so the Core's restart_env does not hold them.
       await rpc(w, 'terminal.run', {
-        argv: program, cwd: join(w.projects, spec.name), name: spec.name, keep: true, env: launcherEnvironment(w),
+        argv: program, cwd: join(w.projects, spec.name), name: spec.name, keep: true, env: gui?.env ?? launcherEnvironment(w),
         labels: { 'herdr.space': spec.space, 'herdr.tab': spec.tab, 'herdr.project': spec.name },
         ...(spec.parent ? { parent: spec.parent } : { no_parent: true }),
       });
