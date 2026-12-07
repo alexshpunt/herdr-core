@@ -143,7 +143,11 @@ export function winPath(path) { return spawnSync('wslpath', ['-w', path], { enco
 
 /** The App's environment: only what it needs, handed to Windows through WSLENV; nothing of the caller's. */
 export function appEnvironment(w) {
-  return cleanEnvironment({ WSLENV: 'HERDR_APP_HOME/w:LOCALAPPDATA/w:HC_SESSION', HERDR_APP_HOME: w.appHome, LOCALAPPDATA: w.localData, HC_SESSION: w.session });
+  // WSLENV hands the listed variables to a Windows program as they are (`/w`), so the paths are already Windows paths.
+  // HERDR_RELEASES_URL points the App's update check at nothing: a release App would otherwise download a newer App and
+  // update the Core of the stand by itself.
+  return cleanEnvironment({ WSLENV: 'HERDR_APP_HOME/w:LOCALAPPDATA/w:HC_SESSION/w:HERDR_RELEASES_URL/w', HERDR_APP_HOME: winPath(w.appHome),
+    LOCALAPPDATA: winPath(w.localData), HC_SESSION: w.session, HERDR_RELEASES_URL: 'http://127.0.0.1:9' });
 }
 
 /** The App's profile: where its Core is, a quiet first start. The Stereo View mod is installed beside it. */
