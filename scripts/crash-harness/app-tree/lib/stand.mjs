@@ -73,6 +73,9 @@ function writeAgentDir(w) {
     retry: { enabled: false }, compaction: { enabled: false },
     packages: [join(stand, 'ide'), join(stand, 'ide', 'integrations', 'herdr'), join(stand, 'paste'), join(stand, 'stereo')],
   }, null, 2));
+  // The App starts an agent as the bare command `pi`, which the Core finds through a login shell; /etc/profile rebuilds PATH,
+  // so the stand's own Pi (the npm build GUI v2 requires) must come first again from the profile of the scratch home.
+  writeFileSync(join(w.home, '.profile'), `export PATH='${w.piBin}':"$PATH"\n`);
 }
 
 /** Process environment of a command run in the stand: nothing is inherited from the caller. */
