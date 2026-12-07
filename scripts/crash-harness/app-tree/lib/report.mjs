@@ -12,7 +12,7 @@ export function markdownReport(results, options) {
     lines.push(`## ${r.case} (${r.id})`, '');
     if (r.error) { lines.push('**Harness error:**', '', '```', r.error.split('\n').slice(0, 8).join('\n'), '```', ''); }
     if (!r.before) continue;
-    lines.push(`App: ${r.app?.version ?? '-'} (isolated profile; update check off). Core ${r.coreVersion}. Isolation: ${r.isolation.ok ? `ok (WSL route ${r.isolation.wslVariables} variables, Windows route ${r.isolation.windowsVariables} variables, no credential)` : r.isolation.problems.join('; ')}.`);
+    lines.push(`App: ${r.app?.version ?? '-'} (isolated profile; update check off). Core ${r.coreVersion}. Isolation: ${r.isolation.ok ? `ok (terminals through the Core: ${r.isolation.wslVariables} variables, no credential; the App process inherits ${r.isolation.windowsVariables} Windows variables, of which ${r.isolation.windowsInherited?.length ?? 0} look sensitive by name: ${(r.isolation.windowsInherited ?? []).join(', ') || 'none'}; values are not read, no terminal sees them)` : r.isolation.problems.join('; ')}.`);
     lines.push(`Fault: ${r.fault?.steps.join(' / ') ?? '-'}. Every agent watched for ${r.waited ?? '-'} s after the fault.`, '');
     lines.push('| agent | mode | parent | before | after | verdict | same session | same folder | same space/tab | name | notice before | notice after |',
       '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');

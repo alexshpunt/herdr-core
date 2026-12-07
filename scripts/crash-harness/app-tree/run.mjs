@@ -55,7 +55,8 @@ async function isolationCheck(w) {
   const env = Object.fromEntries(String(typeof text === 'string' ? text : '').split('\n').filter(line => line.includes('=')).map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
   const secret = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH/i;
   const problems = [];
-  const leaks = Object.keys(env).filter(key => secret.test(key) && !/^(OSC7577_TOKEN|HC_)/.test(key));
+  // SSH_AUTH_SOCK is a boot-varying variable of the stand (boot.env) and points at a made-up path.
+  const leaks = Object.keys(env).filter(key => secret.test(key) && !/^(OSC7577_TOKEN|HC_)/.test(key) && !(key === 'SSH_AUTH_SOCK' && /^\/tmp\/ssh-boot/.test(env[key])));
   if (env.HOME !== w.home) problems.push(`WSL route: HOME=${env.HOME}`);
   if (env.PI_CODING_AGENT_DIR !== undefined) problems.push(`WSL route: PI_CODING_AGENT_DIR=${env.PI_CODING_AGENT_DIR}`);
   if (leaks.length) problems.push(`WSL route: secret-looking variables ${leaks.join(',')}`);
@@ -66,9 +67,10 @@ async function isolationCheck(w) {
     import('node:child_process').then(({ execFile }) => execFile('/mnt/c/Windows/System32/cmd.exe', ['/c', 'set'], { env: { ...cleanEnvironment(), WSLENV: '' }, encoding: 'utf8', timeout: 20_000 }, (error, out) => done(String(out ?? ''))));
   });
   const windowsNames = windows.replace(/\r/g, '').split('\n').filter(line => line.includes('=')).map(line => line.slice(0, line.indexOf('=')));
-  const windowsLeaks = windowsNames.filter(key => secret.test(key) || /^(PI_|OPENAI|ANTHROPIC|HERDR|HC_)/.test(key));
-  if (windowsLeaks.length) problems.push(`Windows route: ${windowsLeaks.join(',')}`);
-  return { ok: problems.length === 0, problems, wslVariables: Object.keys(env).length, windowsVariables: windowsNames.length };
+  // The App process inherits the Windows environment of the WSL host (names only, never values, are recorded). It cannot be
+  // cleaned from WSL, so it is informational: the App runs every terminal through the Core in WSL, whose environment is checked above.
+  const windowsInherited = windowsNames.filter(key => secret.test(key) || /^(PI_|OPENAI|ANTHROPIC|HERDR|HC_|LINEAR)/.test(key));
+  return { ok: problems.length === 0, problems, wslVariables: Object.keys(env).length, windowsVariables: windowsNames.length, windowsInherited };
 }
 
 async function settle(w, names, before, expected, seconds) {
