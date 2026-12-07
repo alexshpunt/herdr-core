@@ -281,6 +281,15 @@ async function runCase(kind, o) {
       const s = watched.last[name].s;
       result.after[name] = { ...s, verdict: watched.last[name].v, screen: await screenTail(w, before[name].address, 40) };
     }
+    // The prompt that tells a restarted agent its turn was cut off: exactly once for an agent whose program died in the middle of
+    // a turn (TUI or GUI v2), never for an idle agent or one whose program survived.
+    result.continuePrompts = {};
+    result.continueExpected = {};
+    for (const name of names) {
+      result.continuePrompts[name] = provider.requests.filter(request => /^Herdr restarted this agent/.test(request.user ?? '') && (request.users?.[0] ?? '').includes(`as "${name}"`)).length;
+      const mid = result.midTurn[name];
+      result.continueExpected[name] = mid?.ok && !mid.survived ? 1 : 0;
+    }
     result.stagger = staggerReport(result.after);
     result.shellSeen = names.filter(name => (result.timeline[name] ?? []).some(step => step.kind === 'shell' || step.kind === 'pi-in-shell'));
 
@@ -318,6 +327,7 @@ async function runCase(kind, o) {
       ...placementMoved.map(name => `${name}: tab or space changed in the App (${JSON.stringify(result.placementBefore[before[name].address])} → ${JSON.stringify(result.placementAfter[before[name].address])})`),
       ...names.filter(name => !result.sameNames[name]).map(name => `${name}: name changed`),
       ...Object.entries(result.midTurn).filter(([, mid]) => !mid.ok || !mid.continued).map(([name, mid]) => `${name}: interrupted turn not continued (${mid.reason ?? 'no request after the fault'})`),
+      ...names.filter(name => result.continuePrompts[name] !== result.continueExpected[name]).map(name => `${name}: got the "turn cut off" prompt ${result.continuePrompts[name]} time(s), expected ${result.continueExpected[name]}`),
       ...Object.entries(result.noticesAfter).filter(([, r]) => !r.ok).map(([name, r]) => `${name}: its next stop did not reach its parent (${r.reason})`),
       ...Object.entries(result.noticesBefore).filter(([, r]) => !r.ok).map(([name, r]) => `${name}: its stop did not reach its parent before the fault either (${r.reason})`),
       ...(singlePass && result.stagger.complete && result.stagger.coreParents && !result.stagger.parentsFirst ? ['relaunches are not parents-first: ' + result.stagger.order.join(' → ')] : []),

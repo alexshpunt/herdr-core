@@ -31,6 +31,9 @@ export function markdownReport(results, options) {
     if (mid.length) {
       lines.push('Interrupted turns (in the middle of a turn when the fault came): ' + mid.map(([name, m]) => `**${name}** ${m.ok ? (m.survived ? `not interrupted (the program survived), status ${m.finalStatus}` : m.continued ? `continued (${m.continuedRequests} request(s) after the fault), status ${m.finalStatus}` : 'NOT continued') : `not started (${m.reason})`}`).join('; '), '');
     }
+    if (r.continuePrompts) {
+      lines.push('"Turn cut off" prompts received (expected): ' + Object.keys(r.continuePrompts).map(name => `${name} ${r.continuePrompts[name]} (${r.continueExpected[name]})`).join(', '), '');
+    }
     if (r.stagger) {
       lines.push(`Relaunch order (last attempt of each terminal): ${r.stagger.order.join(' → ') || '-'}; gaps ${r.stagger.gapsMs.join(', ') || '-'} ms. Terminals with a Core parent: ${r.stagger.coreParents} of ${r.stagger.rows.length}${r.stagger.complete ? '' : '; not judged (several passes or no attempt)'}.`, '');
     }
