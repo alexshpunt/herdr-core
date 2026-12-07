@@ -12,7 +12,7 @@ import {
   app, appDo, closeApp, coreLog, createRuntime, hc, infrastructure, installStereoMod, killApp, killAll, marked, powerOffWsl, sleep, startApp,
   writeAppProfile, writeBoot, cleanEnvironment, screenshot, closePrivateDesktop,
 } from './lib/stand.mjs';
-import { buildTree, inspect, placement, prepareProfile, sendMessage, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
+import { buildTree, inspect, placement, prepareProfile, probeStop, sendMessage, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
 import { markdownReport } from './lib/report.mjs';
 
 const CASES = ['core-kill', 'holder-kill', 'reboot', 'storm'];
@@ -169,6 +169,7 @@ async function fault(w, kind, o, id) {
       }
       break;
     }
+    case 'baseline': break;
     default: throw new Error(`unknown case ${kind}`);
   }
   return info;
@@ -230,6 +231,15 @@ async function runCase(kind, o) {
     result.noticesBefore = {};
     for (const spec of LAYOUT.filter(s => s.parent)) result.noticesBefore[spec.name] = await stopReaches(w, provider, before[spec.name], 'before');
     log(id, `notices before: ${Object.entries(result.noticesBefore).map(([n, r]) => `${n}=${r.ok ? 'yes' : 'NO'}`).join(' ')}`);
+
+    if (kind === 'baseline') {
+      // Diagnosis without a fault: what the App sees of each child during a slow turn, and whether its parent hears of the stop.
+      result.probe = {};
+      for (const spec of LAYOUT.filter(s => s.parent)) {
+        result.probe[spec.name] = await probeStop(w, provider, before[spec.name]);
+        log(id, `probe ${spec.name}: ${JSON.stringify(result.probe[spec.name])}`);
+      }
+    }
 
     result.midTurn = {};
     for (const name of o.midTurn) {

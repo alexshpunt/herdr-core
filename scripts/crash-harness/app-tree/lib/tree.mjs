@@ -146,4 +146,24 @@ export async function stopReaches(w, provider, child, label, { timeoutMs = 60_00
   return { ok: false, reason: 'no stop notice reached the parent within the wait' };
 }
 
+/**
+ * Diagnosis of a child whose stop notice does not arrive: a slow turn (the fake provider holds the answer) makes the child's
+ * status visible for a while; the timeline shows what the App sees of it and whether the parent hears of the stop.
+ */
+export async function probeStop(w, provider, child, { holdMs = 8000, timeoutMs = 40_000 } = {}) {
+  const since = Date.now();
+  const sent = sendMessage(w, child.address, `SLOWONCE:${holdMs}:probe-${w.id}-${child.name} slow probe`);
+  const pattern = new RegExp(`^<hc from="(?:[\\w.-]+/)?${child.address} `);
+  const statuses = [];
+  let notice;
+  while (Date.now() - since < timeoutMs && !notice) {
+    const seen = inspect(w, child.address);
+    const key = `${seen.status ?? seen.error ?? '?'}`;
+    if (statuses.at(-1)?.status !== key) statuses.push({ t: +((Date.now() - since) / 1000).toFixed(1), status: key });
+    notice = provider.requests.find(item => item.at > since && pattern.test(item.users?.at(-1) ?? '') && /stopped|exited/.test(item.users.at(-1)));
+    await sleep(1000);
+  }
+  return { sent: sent.ok, reason: sent.reason, statuses, noticeAfterMs: notice ? notice.at - since : null };
+}
+
 export { hc };
