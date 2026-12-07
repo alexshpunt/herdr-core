@@ -12,7 +12,7 @@ import {
   app, appDo, closeApp, coreLog, createRuntime, hc, infrastructure, installStereoMod, killApp, killAll, marked, powerOffWsl, sleep, startApp,
   writeAppProfile, writeBoot, cleanEnvironment, screenshot, closePrivateDesktop,
 } from './lib/stand.mjs';
-import { buildTree, inspect, placement, prepareProfile, probeStop, sendMessage, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
+import { buildTree, inspect, ownershipProbe, placement, prepareProfile, probeStop, sendMessage, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
 import { markdownReport } from './lib/report.mjs';
 
 const CASES = ['core-kill', 'holder-kill', 'reboot', 'storm'];
@@ -234,6 +234,13 @@ async function runCase(kind, o) {
 
     if (kind === 'baseline') {
       // Diagnosis without a fault: what the App sees of each child during a slow turn, and whether its parent hears of the stop.
+      // First, read-only: what the parent's follower reads about each child (the Core record, the App's route, the ownership read).
+      result.ownership = {};
+      const caller = { terminal: before.cond.address, session: inspect(w, before.cond.address).session };
+      for (const spec of LAYOUT.filter(s => s.parent)) {
+        result.ownership[spec.name] = await ownershipProbe(w, before[spec.name], caller);
+        log(id, `ownership ${spec.name}: ${JSON.stringify(result.ownership[spec.name])}`);
+      }
       result.probe = {};
       for (const spec of LAYOUT.filter(s => s.parent)) {
         result.probe[spec.name] = await probeStop(w, provider, before[spec.name]);
@@ -242,7 +249,7 @@ async function runCase(kind, o) {
     }
 
     result.midTurn = {};
-    for (const name of o.midTurn) {
+    for (const name of kind === 'baseline' ? [] : o.midTurn) {
       // The message goes through the App, as a user's or a parent's does; it reaches a GUI v2 pane too.
       // The App can be slow on a loaded machine (an inspect call that takes 30 s): a message that never got through is a setup
       // problem, not a recovery failure, so the turn is started once more before the case counts it.

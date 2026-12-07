@@ -20,29 +20,38 @@ no desktop. This test adds what the stand-in cannot: the released App, the Herdr
 | Pi packages | agent dir `settings.json` | pi-agent-ide, its `integrations/herdr` (pi-agent-herdr), the Paste Composer and Stereo View (GUI v2); the App installs `herdr-orchestration` itself when it connects |
 
 The tree is built the way the user builds it: the conductor Pi (started with the App's `space.new`) is told by the scripted
-provider to call `subagent` for its two managers, and each manager to call it for its executors. `mgrb` and `exe2` are then
-switched to GUI v2 with the App's `pane.view` command.
+provider to call `subagent` for its two managers, and each manager to call it for its executors. `exe2` and `exe3` (the
+executors of each manager) are then switched to GUI v2 with the App's `pane.view` command. A manager that follows live helpers
+cannot be switched: Pi answers "Wait for Pi and its pending work to finish." So GUI v2 managers are covered only by the headless
+harness (its stand-in); here GUI v2 runs on the leaf executors.
+
+The App runs on a private Win32 desktop of its own (`private-desktop/`: a scheduled task in the interactive session creates the
+desktop without switching to it, and a worker started there launches the App from a mailbox request with a minimal, explicit
+environment). It never touches the visible desktop, so no desktop lock is needed and several runs can overlap.
 
 ## Run it
 
-Everything runs on ZinPC. The App needs the Windows desktop, so the exclusive desktop lock is held for the duration of one case;
-never remove the lock file.
+Everything runs on ZinPC, as a job of its admission queue (it builds, runs a Windows App and holds several Pi processes).
 
 ```sh
 # once: a stand (a job: it builds the Core and installs Pi, the packages and the App)
 bash scripts/crash-harness/app-tree/setup.sh /home/user/dev/lpt2251 /mnt/c/Users/user/dev/lpt2251/app
 
-# per case, with the desktop lock
-flock -x /home/user/.tmp/pi-worker/locks/cua-windows-desktop.lock \
-  node scripts/crash-harness/app-tree/run.mjs \
-    --stand /home/user/dev/lpt2251 --work /home/user/dev/lpt2251/run --win-work /mnt/c/Users/user/dev/lpt2251/run \
-    --app-exe /mnt/c/Users/user/dev/lpt2251/app/herdr-app/herdr-app.exe \
-    --out /home/user/dev/lpt2251/results/app-1 --cases core-kill
+# per run (a job): the App opens on its own private desktop, no desktop lock
+node scripts/crash-harness/app-tree/run.mjs \
+  --stand /home/user/dev/lpt2251 --work /home/user/dev/lpt2251/run --win-work /mnt/c/Users/user/dev/lpt2251/run \
+  --app-exe /mnt/c/Users/user/dev/lpt2251/app/herdr-app/herdr-app.exe \
+  --out /home/user/dev/lpt2251/results/app-1 --cases core-kill
 ```
 
-`--cases` takes `core-kill`, `holder-kill`, `reboot`, `storm` (the four of the task), `storm-core`, `reboot-twice` or `all`.
+Pass `--visible-desktop` to open the App on the visible desktop instead; that needs the exclusive ZinPC desktop lock around the run
+(never remove the lock file).
+
+`--cases` takes `core-kill`, `holder-kill`, `reboot`, `storm` (the four of the task), `storm-core`, `reboot-twice`, `all`, or
+`baseline` (no fault: it only builds the tree and records, for each child, the status the App shows during a slow turn and
+whether the stop notice reaches the parent; a diagnosis, not a test).
 Options: `--settle <s>` (the recovery window, default 60), `--storm-restarts`, `--storm-uptime`, `--mid-turn exe1,exe2|none`,
-`--gui-v2 mgrb,exe2|none`. Output in `--out`: `report.md`, one `<case>.json` per case and one `<case>.provider.jsonl`
+`--gui-v2 exe2,exe3|none`. Output in `--out`: `report.md`, one `<case>.json` per case and one `<case>.provider.jsonl`
 (what the fake provider received). Paths must stay short: the Core and App sockets live in them.
 
 Use a short `--work`/`--win-work` path and a folder of your own. Close nothing by image name: the driver closes only the App it
