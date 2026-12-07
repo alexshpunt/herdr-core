@@ -74,7 +74,11 @@ export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
     if (now.labels?.['herdr.rpc.error']) throw new Error(`GUI v2 failed for ${name}: ${now.labels['herdr.rpc.error']}`);
     await sleep(1000);
   }
-  throw new Error(`${name} did not reach GUI v2 within ${timeoutMs / 1000}s`);
+  const last = await snapshot(w, row.address, name);
+  const wanted = Object.fromEntries(Object.entries(last.labels ?? {}).filter(([key]) => /^herdr\.(view|rpc|keep|stereo)/.test(key)));
+  let pi = {};
+  try { pi = JSON.parse(last.labels?.['herdr.pi'] ?? '{}'); } catch { /* not JSON */ }
+  throw new Error(`${name} did not reach GUI v2 within ${timeoutMs / 1000}s: kind ${last.kind}, argv ${JSON.stringify(last.argv)}, gui ${JSON.stringify(last.gui)}, labels ${JSON.stringify(wanted)}, Pi label pid ${pi.pid} session ${pi.session} rpcRefusal ${pi.rpcRefusal}, Core pid ${last.pid}, status ${last.status}`);
 }
 
 /** The exact App address (`<machine>/<terminal>`) of a Core terminal id. */
