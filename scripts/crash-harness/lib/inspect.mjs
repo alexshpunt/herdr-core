@@ -4,7 +4,15 @@ import { basename } from 'node:path';
 import { hc } from './sandbox.mjs';
 
 // `herdr.app.request` is the id of the App's launch request: the App publishes a new one when it reconnects to a new Core.
-export const VOLATILE_LABELS = new Set(['herdr.pi', 'herdr.rpc', 'herdr.rpc.transition', 'herdr.rpc.error', 'herdr.view', 'herdr.app.request']);
+// `herdr.stereo.bridge` names the bridge socket of the running Stereo process and `herdr.seen` counts how often the App saw the
+// terminal: both belong to the process or the observer, not to the terminal's place.
+export const VOLATILE_LABELS = new Set(['herdr.pi', 'herdr.rpc', 'herdr.rpc.transition', 'herdr.rpc.error', 'herdr.view', 'herdr.app.request', 'herdr.stereo.bridge', 'herdr.seen']);
+
+/** A label's value as far as it identifies the terminal: `herdr.app` carries an epoch that changes with every App start, its `app` id does not. */
+function stable(key, value) {
+  if (key !== 'herdr.app' || typeof value !== 'string') return value;
+  try { return JSON.parse(value).app; } catch { return value; }
+}
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'nu']);
 
 function cmdline(pid) {
@@ -97,7 +105,7 @@ export function verdict(before, after) {
   if (after.state !== 'live') return 'gone';
   // `herdr.pi` is Pi's own report (pid, socket, token): it changes with every Pi process by design.
   // The route, view and notice labels describe the current process, not the terminal's place; they change by design.
-  const sameLabels = Object.entries(before.labels).every(([key, value]) => VOLATILE_LABELS.has(key) || after.labels[key] === value);
+  const sameLabels = Object.entries(before.labels).every(([key, value]) => VOLATILE_LABELS.has(key) || stable(key, after.labels[key]) === stable(key, value));
   const where = after.cwd === before.cwd && sameLabels && after.parent === before.parent;
   if (after.kind === 'gui-v2-runtime') {
     if (!after.gui?.live) return 'gui-v2-not-live';
