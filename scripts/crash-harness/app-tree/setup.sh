@@ -62,7 +62,7 @@ rm -rf "$stand/integration/herdr-orchestration"
 mkdir -p "$stand/integration" "$stand/herdr-app-src"
 git clone -q --filter=blob:none --no-checkout "https://github.com/$APP_REPO.git" "$stand/herdr-app-src" 2>/dev/null || true
 git -C "$stand/herdr-app-src" fetch -q origin "refs/tags/$APP_TAG:refs/tags/$APP_TAG"
-git -C "$stand/herdr-app-src" checkout -q --detach "$APP_TAG" -- integrations/orchestration
+git -C "$stand/herdr-app-src" checkout -q "$APP_TAG" -- integrations/orchestration
 cp -r "$stand/herdr-app-src/integrations/orchestration" "$stand/integration/herdr-orchestration"
 rm -rf "$stand/integration/herdr-orchestration/node_modules" "$stand/integration/herdr-orchestration/test"
 
