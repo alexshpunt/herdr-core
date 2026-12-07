@@ -7,7 +7,7 @@ import pathlib
 import re
 import sys
 
-TARGETS = ('windows-x86_64',)
+TARGETS = ('windows-x86_64', 'linux-x86_64')
 RELEASES = 'https://github.com/alexshpunt/herdr-core/releases'
 
 

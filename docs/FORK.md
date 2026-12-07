@@ -8,9 +8,11 @@ A kept terminal can carry a recovery command: `hc keep <t> -- <argv>`, or `termi
 
 ## Releases
 
-Every push to `master` builds Windows x86_64 on GitHub. The workflow waits for successful core CI on the exact release commit before creating a GitHub Release. Windows binaries are unsigned. The archive has a SHA-256 checksum asset. GitHub and HTTPS are trusted for both the archive and checksum; the checksum is not an independent signature. The personal fork does not publish Linux or macOS builds.
+The fork builds Windows and Linux x86_64 on GitHub. Linux builds target glibc 2.35 or later. The workflow waits for successful core CI on the exact release commit before creating a GitHub Release. Windows binaries are unsigned. Each archive has a SHA-256 checksum asset. GitHub and HTTPS are trusted for both the archive and checksum; the checksum is not an independent signature. The personal fork does not publish macOS builds.
 
-Install or update the fork:
+On Linux (including WSL), run `hc update` to update an existing fork install without stopping its terminals.
+
+Install or update on Windows:
 
 ```powershell
 powershell -c "irm https://github.com/alexshpunt/herdr-core/releases/latest/download/fork-install.ps1 | iex"
