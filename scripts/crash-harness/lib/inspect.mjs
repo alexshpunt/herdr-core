@@ -21,7 +21,7 @@ function childrenOf(pid) {
     try {
       const stat = readFileSync(`/proc/${name}/stat`, 'utf8');
       // The command name sits in parentheses and may contain spaces: the fields after the last ')' start with the state.
-      const [, , ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      const [, ppid] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
       if (Number(ppid) === pid) found.push(Number(name));
     } catch { /* gone */ }
   }
@@ -48,16 +48,25 @@ function option(argv, name) {
  * the App reads (`herdr.view`, `herdr.rpc`). `planSession` is the session the recovery plan names; null when the plan is gone.
  */
 function guiDetails(t, argv) {
-  const rpc = childrenOf(t.pid).map(pid => ({ pid, argv: cmdline(pid) })).find(child => child.argv?.includes('--mode') && child.argv.includes('rpc'));
   let route = null;
   try { route = JSON.parse(t.labels?.['herdr.rpc'] ?? 'null'); } catch { /* not a route */ }
+  let piLabel = null;
+  try { piLabel = JSON.parse(t.labels?.['herdr.pi'] ?? 'null'); } catch { /* not Pi's report */ }
+  // Pi renames its process, so the child is found by the pid the route names, not by its command line.
+  const rpcPid = route && childrenOf(t.pid).includes(route.pid) ? route.pid : null;
   let planSession = null;
+  let sessionId = null;
   const recover = t.recover ?? [];
   if (recover[2] === 'recover') {
-    try { planSession = JSON.parse(readFileSync(recover[3], 'utf8')).sessionFile ?? null; } catch { /* a plan that is gone or broken */ }
+    try {
+      planSession = JSON.parse(readFileSync(recover[3], 'utf8')).sessionFile ?? null;
+      sessionId = JSON.parse(readFileSync(planSession, 'utf8').split('\n')[0]).id ?? null;
+    } catch { /* a plan or session that is gone or broken */ }
   }
-  const live = Boolean(rpc && route && route.pid === rpc.pid && route.owner === t.pid && t.labels?.['herdr.view'] === 'gui-v2');
-  return { action: argv[2], rpcPid: rpc?.pid ?? null, session: option(rpc?.argv ?? [], '--session') ?? planSession ?? undefined, planSession, live,
+  // Live: the broker has a Pi RPC child, the route and Pi's own report name that child and the plan's session, and the view is GUI v2.
+  const live = Boolean(rpcPid && route.owner === t.pid && t.labels?.['herdr.view'] === 'gui-v2' && sessionId
+    && route.session === sessionId && piLabel?.pid === rpcPid && piLabel.session === sessionId);
+  return { action: argv[2], rpcPid, session: planSession ?? undefined, planSession, live,
     restored: /Restored launch settings: ([^.]*)\./.exec(t.labels?.['herdr.rpc.error'] ?? '')?.[1]?.split(', ') ?? [] };
 }
 

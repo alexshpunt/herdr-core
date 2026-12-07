@@ -65,6 +65,8 @@ export function coreEnvironment(w, extra = {}) {
 export async function hc(w, args, { timeout = 30_000, input, allowFail = false, env = {} } = {}) {
   try {
     const child = run(w.hc, args, { env: { ...coreEnvironment(w), ...env }, timeout, maxBuffer: 64 * 1024 * 1024, encoding: 'utf8' });
+    // A command that ends before it reads its input closes the pipe: that is its answer, not a harness failure.
+    child.child.stdin.on('error', () => { /* the command's own exit code and stderr say why */ });
     child.child.stdin.end(input ?? '');
     const { stdout } = await child;
     const text = stdout.trim();

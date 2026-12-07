@@ -14,7 +14,7 @@ an isolation check (`hc exec env`) fails the case if the Core sees another agent
 1. Starts a Core in a sandbox under `--work` (default `/var/tmp/crash-harness`) and a fake provider on a free port.
 2. Launches six kept Pi terminals nested like Herdr subagents:
    `cond` → `mgra` → `exe1`, `exe2`; `cond` → `mgrb` → `exe3`. Each has a folder and `herdr.space/tab/project` labels.
-   `exe2` and `mgrb` are meant to be GUI v2 terminals (see "Limits").
+   `exe2` and `mgrb` are GUI v2 terminals when `--stereo` and `--paste` are given (see "GUI v2 stand-in"), else Pi TUI.
 3. Waits until each Pi has a session file and has armed its `recover` command, records the "before" state and checks
    that a child's `hc send` reaches its parent.
 4. Injects the fault, then watches every terminal until all are Pi again or nothing changes for 15 s.
@@ -31,6 +31,7 @@ an isolation check (`hc exec env`) fails the case if the Core sees another agent
 | `storm` | five reboots, the Core lives `--storm-uptime` seconds (default 8) between them: 5 restarts within a minute |
 | `storm-core` (extra) | SIGKILL only the Core five times |
 | `reboot-twice` (extra) | two reboots, the second after the first settled |
+| `gui-start-failure` (extra, needs `--stereo`) | `exe2`'s recovery plan gets an unknown version and `mgrb`'s plan is deleted, then as `holder-kill`: both must come back as Pi TUI on their own sessions, never as a shell |
 
 ## Run
 
@@ -60,9 +61,28 @@ After a fault the harness starts the Core the way real clients do: an ordinary `
 hand the Core the caller's whole environment and hide the loss of per-launch variables. Every program a recovered
 terminal runs gets the new Core's environment plus the terminal's recorded `restart_env`.
 
+## GUI v2 stand-in
+
+With `--stereo <pi-stereo-view checkout>` (after `npm ci` in it) and `--paste <pi-agent-paste checkout>`, `exe2` and `mgrb`
+run as GUI v2 terminals on the real pane runtime. `gui-v2-launch.mjs` is their program and stands in for the App's mode
+switch: a real Pi makes the first turn against the fake provider; Stereo View's `stageRpcPane` writes the recovery plan;
+`keepRecovery` installs the recovery record; then the process becomes the pane broker, which runs Pi in RPC mode and
+publishes the `herdr.view=gui-v2` and `herdr.rpc` labels. The Pi RPC child, the broker, the plan and the `recover`
+command are the real ones. Only the App is missing, so messages to or from a GUI v2 pane are not checked.
+
+The Core's own record for a GUI v2 terminal holds the App's variables (`PATH`, `HC_BIN`) but not Pi's, so every recovery
+has to restore `PI_CODING_AGENT_DIR` and the other allow-listed variables from the plan (crash report, section 2.0). The
+report names the restored variables per terminal.
+
+Expected after every case: `exe2` and `mgrb` are `gui-v2-same-session` (runtime process, Pi RPC child on the same
+session file, GUI v2 labels), the rest `pi-same-session`. In `gui-start-failure` the two are `pi-same-session` (Pi TUI,
+`herdr.view=tui`, the reason in `herdr.rpc.error`). A shell is a failure in every case.
+
+Run it with the optional `HARNESS_STEREO` and `HARNESS_PASTE` variables of `run-job.sh`.
+
 ## Limits
 
-- GUI v2 terminals run as Pi TUI unless `--stereo` points at a Stereo View checkout (see `lib/gui-v2.mjs`); the report
-  states which it was.
+- GUI v2 terminals run as Pi TUI unless `--stereo` and `--paste` are given (see "GUI v2 stand-in"); the report states
+  which it was. The stand-in has no App: no mode switch, no input fence, no messages through the pane.
 - The Core and Pi run as the invoking user. A root Core (OSC 7577 resume disabled) is not modelled.
 - `--pi-cli` is Pi 1.8.0 installed from npm; the extension is a copy of the installed `herdr-orchestration`.

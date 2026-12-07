@@ -8,7 +8,7 @@
 //
 // Argument: one JSON object {stereo, piCli, hc, name, depth, sessionFile, env}. `env` holds the variables a running Pi has
 // (agent dir, offline, telemetry); the terminal's own Core record does not.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -29,10 +29,12 @@ const sessionId = lines[0].id;
 const leafId = lines.at(-1).id ?? null;
 
 const runtime = await import(pathToFileURL(join(config.stereo, 'src', 'rpc-pane-runtime.ts')).href);
-const keep = await import(pathToFileURL(join(config.stereo, 'src', 'rpc-pane-keep.ts')).href);
+const keep = await import(pathToFileURL(join(config.stereo, 'src', 'rpc-pane-keep.ts')).href).catch(() => undefined);
 const staged = runtime.stageRpcPane({ sessionId, sessionFile: config.sessionFile, leafId, model: 'fake/fake-1', thinking: 'off', entry: config.piCli,
   args: ['--session', config.sessionFile, ...flags, '--model', 'fake/fake-1', '--thinking', 'off'] },
 process.env.PI_CODING_AGENT_DIR, config.hc, 'tui', randomBytes(16).toString('hex'));
-// The App installs the command with the input fence; the stand-in has no fence, so it uses the same call the runtime re-arms with.
-await keep.keepRecovery(keep.socketCore(process.env.HC_TERMINAL_SOCKET), process.env.HC_TERMINAL_ID, staged.record);
+// The App installs the command with the input fence; the stand-in has no fence. A Stereo View with the recovery record
+// uses the call the runtime itself re-arms with; an older one (to compare against) gets the argv through `hc keep`.
+if (keep && staged.record) await keep.keepRecovery(keep.socketCore(process.env.HC_TERMINAL_SOCKET), process.env.HC_TERMINAL_ID, staged.record);
+else execFileSync(config.hc, ['keep', process.env.HC_TERMINAL_ID, '--json', '--', ...staged.recover], { stdio: 'ignore' });
 staged.start();
