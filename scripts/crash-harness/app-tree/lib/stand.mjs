@@ -192,14 +192,36 @@ export async function startApp(w, { timeoutMs = 60_000 } = {}) {
   throw new Error(`the App did not answer within ${timeoutMs / 1000}s; see ${log}`);
 }
 
-/** A screenshot of the Windows desktop (evidence of what the App showed). Never throws. */
+/**
+ * A screenshot of the App's window only (the desktop is shared with other work, so the rest of it is never kept). The window
+ * must be on top to be seen whole. Never throws.
+ */
 export function screenshot(w, file) {
   try {
+    if (!w.appPid) return null;
     const target = winPath(file);
-    const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; ` +
-      `$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); ` +
-      `$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); $bmp.Save('${target}'); $g.Dispose(); $bmp.Dispose()`;
-    spawnSync(`${WINDOWS}/WindowsPowerShell/v1.0/powershell.exe`, ['-NoProfile', '-NonInteractive', '-Command', script], { env: cleanEnvironment(), stdio: 'ignore', timeout: 30_000 });
+    const script = [
+      'Add-Type -AssemblyName System.Drawing',
+      "Add-Type -TypeDefinition @'",
+      'using System; using System.Runtime.InteropServices;',
+      'public class WinRect {',
+      '  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }',
+      '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);',
+      '}',
+      "'@",
+      `$p = Get-Process -Id ${w.appPid} -ErrorAction Stop`,
+      '$r = New-Object WinRect+RECT',
+      '[void][WinRect]::GetWindowRect($p.MainWindowHandle, [ref]$r)',
+      '$wd = $r.R - $r.L; $ht = $r.B - $r.T',
+      'if ($wd -lt 10 -or $ht -lt 10) { exit 3 }',
+      '$bmp = New-Object System.Drawing.Bitmap $wd, $ht',
+      '$g = [System.Drawing.Graphics]::FromImage($bmp)',
+      '$g.CopyFromScreen($r.L, $r.T, 0, 0, $bmp.Size)',
+      `$bmp.Save('${target}')`,
+    ].join('\r\n');
+    const scriptFile = join(dirname(file), 'shot.ps1');
+    writeFileSync(scriptFile, script);
+    spawnSync(`${WINDOWS}/WindowsPowerShell/v1.0/powershell.exe`, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', winPath(scriptFile)], { env: cleanEnvironment(), stdio: 'ignore', timeout: 30_000 });
     return existsSync(file) ? file : null;
   } catch { return null; }
 }
