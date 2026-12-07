@@ -156,6 +156,13 @@ export function writeAppProfile(w, { defaultView = 'tui' } = {}) {
   json('window.json', { state: 'windowed', bounds: [0, 0, 1600, 1000] });
   json('settings.json', { wsl: w.o.distro, core: w.hc, zoom: 1, default_pane_view: defaultView, telemetry: false });
   json('shared.json', { 'frame.welcomed': 'skipped' });
+  // The App's WebView2 (live pages) is Chromium: with a fresh profile it probes the Windows logon with an empty password,
+  // and ZinPC's account was locked out that way. Tell it the password is set, in each place it keeps its Local State.
+  const localState = JSON.stringify({ password_manager: { os_password_blank: false, os_password_last_changed: '9223372036854775807' } });
+  for (const dir of [join(w.appHome, 'browser'), join(w.appHome, 'browser', 'EBWebView')]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'Local State'), localState);
+  }
 }
 
 /** Installs this checkout's Stereo View mod, with the Paste Composer, into the App profile (as the user's install does). */
