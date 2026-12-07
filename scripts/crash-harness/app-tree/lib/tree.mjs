@@ -79,10 +79,18 @@ export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
     await sleep(1000);
   }
   const last = await snapshot(w, row.address, name);
+  // The App sends `pane-rpc` to the Pi and shows a refusal only as a toast: ask the Pi the same thing and report its answer.
+  let piAnswer = '';
+  try {
+    const label = JSON.parse(last.labels?.['herdr.pi'] ?? '{}');
+    const reply = await hc(w, ['exec', '-i', '--timeout', '25', '--', label.node, label.request, row.address, String(label.pid), label.session ?? '', label.hc],
+      { input: JSON.stringify({ action: 'pane-rpc' }), allowFail: true, timeout: 40_000 });
+    piAnswer = typeof reply === 'string' ? reply : JSON.stringify(reply);
+  } catch (error) { piAnswer = `request failed: ${error.message}`; }
   const wanted = Object.fromEntries(Object.entries(last.labels ?? {}).filter(([key]) => /^herdr\.(view|rpc|keep|stereo)/.test(key)));
   let pi = {};
   try { pi = JSON.parse(last.labels?.['herdr.pi'] ?? '{}'); } catch { /* not JSON */ }
-  throw new Error(`${name} did not reach GUI v2 within ${timeoutMs / 1000}s: kind ${last.kind}, argv ${JSON.stringify(last.argv)}, gui ${JSON.stringify(last.gui)}, labels ${JSON.stringify(wanted)}, Pi label pid ${pi.pid} session ${pi.session} rpcRefusal ${pi.rpcRefusal}, Core pid ${last.pid}, status ${last.status}`);
+  throw new Error(`${name} did not reach GUI v2 within ${timeoutMs / 1000}s: kind ${last.kind}, argv ${JSON.stringify(last.argv)}, gui ${JSON.stringify(last.gui)}, labels ${JSON.stringify(wanted)}, Pi label pid ${pi.pid} session ${pi.session} rpcRefusal ${pi.rpcRefusal}, Core pid ${last.pid}, status ${last.status}; the Pi's answer to pane-rpc: ${piAnswer.slice(0, 700)}`);
 }
 
 /** The exact App address (`<machine>/<terminal>`) of a Core terminal id. */
