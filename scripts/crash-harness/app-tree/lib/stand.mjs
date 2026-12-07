@@ -166,8 +166,10 @@ export function installStereoMod(w) {
 }
 
 /** Runs one App command line (`status`, `ls`, `do <action> <json>`). Resolves with the parsed reply. */
-export function app(w, args, { timeout = 60_000, allowFail = false } = {}) {
-  const result = spawnSync(w.o.appExe, args, { env: appEnvironment(w), encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'] });
+export function app(w, args, { timeout = 30_000, allowFail = false } = {}) {
+  const began = Date.now();
+  const result = spawnSync(w.o.appExe, args, { env: appEnvironment(w), encoding: 'utf8', timeout, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (Date.now() - began > 4000) console.log(`  (slow App call ${args.join(' ').slice(0, 60)}: ${Date.now() - began} ms, status ${result.status}${result.error ? `, ${result.error.code}` : ''})`);
   let value;
   try { value = JSON.parse(result.stdout); } catch { value = { error: `${result.stdout}${result.stderr}`.trim().slice(0, 600) || `exit ${result.status}` }; }
   if (!allowFail && (result.status !== 0 || value?.error)) throw new Error(`herdr-app ${args.join(' ').slice(0, 160)}: ${value?.error ?? `exit ${result.status}`}`);
@@ -188,6 +190,18 @@ export async function startApp(w, { timeoutMs = 60_000 } = {}) {
     await sleep(500);
   }
   throw new Error(`the App did not answer within ${timeoutMs / 1000}s; see ${log}`);
+}
+
+/** A screenshot of the Windows desktop (evidence of what the App showed). Never throws. */
+export function screenshot(w, file) {
+  try {
+    const target = winPath(file);
+    const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; ` +
+      `$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($bmp); ` +
+      `$g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size); $bmp.Save('${target}'); $g.Dispose(); $bmp.Dispose()`;
+    spawnSync(`${WINDOWS}/WindowsPowerShell/v1.0/powershell.exe`, ['-NoProfile', '-NonInteractive', '-Command', script], { env: cleanEnvironment(), stdio: 'ignore', timeout: 30_000 });
+    return existsSync(file) ? file : null;
+  } catch { return null; }
 }
 
 /** Kills the App hard (a reboot takes it down without a goodbye). */

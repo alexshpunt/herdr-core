@@ -2,7 +2,7 @@
 // App tree crash test (LPT-2251): a conductor → managers → executors tree in the real Herdr App, in TUI and GUI v2, loses its
 // Core in four ways; every agent must come back on its own Pi session, folder, tab and space, continue an interrupted turn,
 // and its next stop must reach its parent. See README.md. The model is the scripted fake provider: no real model is called.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { startFakeProvider } from '../fake-openai.mjs';
@@ -10,7 +10,7 @@ import { LAYOUT, continuedSince, screenTail, startMidTurn } from '../lib/fleet.m
 import { snapshot, verdict } from '../lib/inspect.mjs';
 import {
   app, appDo, closeApp, coreLog, createRuntime, hc, infrastructure, installStereoMod, killApp, killAll, marked, powerOffWsl, sleep, startApp,
-  writeAppProfile, writeBoot, cleanEnvironment,
+  writeAppProfile, writeBoot, cleanEnvironment, screenshot,
 } from './lib/stand.mjs';
 import { buildTree, inspect, placement, prepareProfile, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
 import { markdownReport } from './lib/report.mjs';
@@ -200,8 +200,12 @@ async function runCase(kind, o) {
     result.app = await startApp(w);
     result.coreVersion = (await hc(w, ['server', 'status', '--json'], { allowFail: true })).version;
     log(id, `App ${result.app.version ?? JSON.stringify(result.app).slice(0, 80)} (pid ${w.appPid}), Core ${result.coreVersion}`);
+    log(id, 'preparing the workflow profile');
+    const shot = label => { const file = screenshot(w, join(w.appHome, `${label}.png`)); if (file) { copyFileSync(file, join(o.out, `${id}.${label}.png`)); log(id, `screenshot ${id}.${label}.png`); } };
+    shot('app-started');
     const profile = prepareProfile(w);
     result.profile = profile.id;
+    log(id, `profile ${profile.id} (${profile.profiles.length} found)`);
     const names = LAYOUT.map(spec => spec.name);
 
     const tree = await buildTree(w, profile.id);
@@ -293,6 +297,9 @@ async function runCase(kind, o) {
   } catch (error) {
     result.error = String(error.stack || error);
     log(id, `ERROR ${result.error.split('\n')[0]}`);
+    const file = screenshot(w, join(w.appHome, 'error.png'));
+    if (file) copyFileSync(file, join(o.out, `${id}.error.png`));
+    result.appStatus = app(w, ['status'], { allowFail: true, timeout: 10_000 });
   } finally {
     try { result.appLog = existsSync(join(w.logs, 'app.log')) ? readFileSync(join(w.logs, 'app.log'), 'utf8').split('\n').slice(-40) : []; } catch { /* no log */ }
     try { await closeApp(w); } catch { killApp(w); }
