@@ -1,0 +1,109 @@
+// The agent tree of the App test, built the way the user builds it: a conductor Pi in the App starts its managers with the
+// `subagent` tool, and each manager starts its executors. The scripted provider makes the calls; the App, the Herdr Pi
+// integration and pi-agent-herdr do everything else. GUI v2 panes are switched by the App's own `pane.view` command.
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { LAYOUT } from '../../lib/fleet.mjs';
+import { snapshot } from '../../lib/inspect.mjs';
+import { app, appDo, hc, sleep } from './stand.mjs';
+
+const encode = calls => `@@CALL:${Buffer.from(JSON.stringify(calls)).toString('base64url')}@@`;
+
+/** The workflow profile every agent starts with: the fake model, no thinking, no fallback. Resolves with its id. */
+export function prepareProfile(w) {
+  const got = appDo(w, 'workflow.get');
+  const profiles = got.profiles ?? got.roles ?? got.workflow?.profiles ?? [];
+  const id = (profiles[0]?.id ?? profiles[0]?.name) ?? 'feature';
+  appDo(w, 'workflow.set', { profile: id, model: 'fake/fake-1', fallbackModel: null, thinking: 'off' });
+  return { id, profiles };
+}
+
+/** What the conductor is told to do: start its two managers, each of which starts its executors. */
+export function conductorTask(w, profile) {
+  const folder = name => join(w.proj, name);
+  const start = (spec, task) => ({ name: 'subagent', arguments: { name: spec.name, profile, folder: folder(spec.name), task, requestId: `${w.id}-${spec.name}` } });
+  const managers = LAYOUT.filter(spec => spec.parent === 'cond').map(manager => {
+    const executors = LAYOUT.filter(spec => spec.parent === manager.name);
+    return start(manager, `${encode(executors.map(executor => start(executor, `Report done as ${executor.name}.`)))} You manage ${executors.map(e => e.name).join(' and ')}.`);
+  });
+  return `${encode(managers)} You conduct ${managers.length} managers.`;
+}
+
+/** Starts the conductor in the App (a space of its own) and waits until the whole tree runs and has stopped working. */
+export async function buildTree(w, profile, { timeoutMs = 240_000 } = {}) {
+  for (const spec of LAYOUT) mkdirSync(join(w.proj, spec.name), { recursive: true });
+  const cond = LAYOUT[0];
+  appDo(w, 'space.new', { name: cond.name, tab: cond.name, folder: join(w.proj, cond.name), argv: ['pi'], profile, task: conductorTask(w, profile), focus: false });
+  const begin = Date.now();
+  let last = [];
+  while (Date.now() - begin < timeoutMs) {
+    const rows = await Promise.all(LAYOUT.map(spec => snapshot(w, spec.name)));
+    last = rows;
+    const ready = rows.every(row => !row.error && row.kind === 'pi' && row.recover?.length && (row.status === 'idle' || row.status === 'done'));
+    if (ready) { await sleep(3000); return rows; }
+    await sleep(1500);
+  }
+  throw new Error(`the tree did not come up within ${timeoutMs / 1000}s: ${last.map(row => `${row.name}=${row.error ?? `${row.kind}/${row.status}`}`).join(' ')}`);
+}
+
+/** Switches the pane of a terminal to GUI v2 (the user's own gesture) and waits for the broker and its labels. */
+export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
+  const row = await snapshot(w, name);
+  const world = app(w, ['ls']);
+  const pane = placement(world)[row.address]?.pane;
+  appDo(w, 'pane.view', { pane, terminal: row.address, view: 'gui-v2' });
+  const begin = Date.now();
+  while (Date.now() - begin < timeoutMs) {
+    const now = await snapshot(w, row.address, name);
+    if (now.kind === 'gui-v2-runtime' && now.gui?.live) return now;
+    if (now.labels?.['herdr.rpc.error']) throw new Error(`GUI v2 failed for ${name}: ${now.labels['herdr.rpc.error']}`);
+    await sleep(1000);
+  }
+  throw new Error(`${name} did not reach GUI v2 within ${timeoutMs / 1000}s`);
+}
+
+/** Where each terminal sits in the App: space, tab and pane, by terminal address. */
+export function placement(world) {
+  const found = {};
+  for (const space of world.spaces ?? []) {
+    for (const tab of space.tabs ?? []) {
+      for (const terminal of tab.terminals ?? []) {
+        found[terminal.terminal] = { space: space.name, spaceId: space.id, tab: tab.name, tabId: tab.id, pane: terminal.pane };
+      }
+    }
+  }
+  return found;
+}
+
+/** The App's view of an agent (pid and session of the Pi it talks to). */
+export function inspect(w, terminal) {
+  return appDo(w, 'agent.inspect', { terminal, lines: 0, screen: false }, { allowFail: true });
+}
+
+/** A message to an agent the way a user or a parent sends it: through the App, to the Pi's own socket. */
+export function sendMessage(w, terminal, message) {
+  const seen = inspect(w, terminal);
+  if (seen.error) return { ok: false, reason: `inspect: ${seen.error}` };
+  const reply = appDo(w, 'agent.send', { terminal, pid: seen.pid, session: seen.session, message }, { allowFail: true });
+  return reply.error ? { ok: false, reason: reply.error } : { ok: true, reply };
+}
+
+/**
+ * One stop of a child: a message makes it work and stop, and its parent must hear of it (the parent's model gets the stop
+ * notice). Resolves when the provider has seen a notice about the child that is newer than the message.
+ */
+export async function stopReaches(w, provider, child, label, { timeoutMs = 60_000 } = {}) {
+  const since = Date.now();
+  const sent = sendMessage(w, child.address, `PING-${label}-${child.name} please answer briefly`);
+  if (!sent.ok) return { ok: false, reason: `message not delivered: ${sent.reason}` };
+  const pattern = new RegExp(`herdr:${child.address}\\b`);
+  const begin = Date.now();
+  while (Date.now() - begin < timeoutMs) {
+    const request = provider.requests.find(item => item.at > since && pattern.test(item.users?.at(-1) ?? '') && /stopped|exited/.test(item.users.at(-1)));
+    if (request) return { ok: true, ms: request.at - since, notice: request.users.at(-1).slice(0, 160) };
+    await sleep(500);
+  }
+  return { ok: false, reason: 'no stop notice reached the parent within the wait' };
+}
+
+export { hc };

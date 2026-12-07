@@ -1,9 +1,11 @@
 // The fleet of one case: kept Pi terminals nested as parents and children, like Herdr subagents.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hc, rpc, launcherEnvironment } from './sandbox.mjs';
+import { hc as sandboxHc, rpc, launcherEnvironment } from './sandbox.mjs';
 import { snapshot } from './inspect.mjs';
 
+/** `hc` of the harness's own sandbox, or of another stand (the App tree test sets `w.hcCall`). */
+const hc = (w, ...rest) => (w.hcCall ?? sandboxHc)(w, ...rest);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export { sleep };
 
