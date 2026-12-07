@@ -27,9 +27,10 @@ export function conductorTask(w, profile) {
   const start = (spec, task) => ({ name: 'subagent', arguments: { name: spec.name, profile, folder: folder(spec.name), task, requestId: `${w.id}-${spec.name}` } });
   const managers = LAYOUT.filter(spec => spec.parent === 'cond').map(manager => {
     const executors = LAYOUT.filter(spec => spec.parent === manager.name);
-    return start(manager, `${encode(executors.map(executor => start(executor, `Report done as ${executor.name}.`)))} You manage ${executors.map(e => e.name).join(' and ')}.`);
+    // A task must not start with `@`: Pi would read it as a file argument.
+    return start(manager, `Start your executors. ${encode(executors.map(executor => start(executor, `Report done as ${executor.name}.`)))} You manage ${executors.map(e => e.name).join(' and ')}.`);
   });
-  return `${encode(managers)} You conduct ${managers.length} managers.`;
+  return `Start your managers. ${encode(managers)} You conduct ${managers.length} managers.`;
 }
 
 /** Starts the conductor in the App (a space of its own) and waits until the whole tree runs and has stopped working. */
