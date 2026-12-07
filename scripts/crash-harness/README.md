@@ -1,5 +1,7 @@
 # Crash harness
 
+The root-cause report and the recovery contract that came out of it are in `crash-report-lpt-2247.md` next to this file.
+
 Reproduces what happens to kept Pi terminals when the Core (and its holder) die, the machine restarts, or the Core
 restarts repeatedly. It runs an isolated Core in a scratch tree, starts a fleet of real Pi processes against a fake
 OpenAI provider (no model is called, no key is read), injects a fault and reports, per terminal, what runs afterwards.
