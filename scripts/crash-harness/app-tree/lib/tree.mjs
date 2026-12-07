@@ -1,7 +1,7 @@
 // The agent tree of the App test, built the way the user builds it: a conductor Pi in the App starts its managers with the
 // `subagent` tool, and each manager starts its executors. The scripted provider makes the calls; the App, the Herdr Pi
 // integration and pi-agent-herdr do everything else. GUI v2 panes are switched by the App's own `pane.view` command.
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { LAYOUT } from '../../lib/fleet.mjs';
 import { snapshot } from '../../lib/inspect.mjs';
@@ -61,6 +61,9 @@ export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
     const labels = row.labels ?? {};
     let pi = {};
     try { pi = JSON.parse(labels['herdr.pi'] ?? '{}'); } catch { /* not JSON */ }
+    let cmdline = '';
+    try { cmdline = readFileSync(`/proc/${pi.pid}/cmdline`, 'utf8').split('\0').join(' '); } catch { /* gone */ }
+    console.log(`  GUI v2 refused for ${name}: Pi pid ${pi.pid} cmdline [${cmdline}] argv ${JSON.stringify(row.argv)} rpcRefusal ${JSON.stringify(pi.rpcRefusal)} rpcCapable ${pi.rpcCapable}`);
     const keys = Object.fromEntries(Object.entries(labels).filter(([key]) => /^herdr\.(view|rpc|keep)/.test(key)));
     throw new Error(`${error.message}; Pi label ${JSON.stringify({ ...pi, models: undefined })}; other labels ${JSON.stringify(keys)}; Core pid ${row.pid}; keep ${row.keep}; App ${JSON.stringify(Object.fromEntries(Object.entries(seen).filter(([key]) => !/timeline|screen|history/.test(key)))).slice(0, 600)}`);
   }
