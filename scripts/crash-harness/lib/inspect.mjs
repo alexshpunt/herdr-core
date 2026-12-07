@@ -72,7 +72,8 @@ function guiDetails(t, argv) {
 
 /** One terminal as it is now. Never throws: a terminal that cannot be read reports `error`. */
 export async function snapshot(w, ref, name = ref) {
-  const t = await hc(w, ['get', ref, '--json'], { allowFail: true, timeout: 15_000 });
+  // `w.hcCall` lets another stand (the App tree test) run `hc` its own way.
+  const t = await (w.hcCall ?? hc)(w, ['get', ref, '--json'], { allowFail: true, timeout: 15_000 });
   if (t.error) return { name, error: t.error };
   const argv = (t.pid && cmdline(t.pid)) || t.argv || [];
   const foreground = t.foreground?.argv ?? [];
