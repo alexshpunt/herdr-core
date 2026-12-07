@@ -90,6 +90,7 @@ const CORE_INPUTS: &[&str] = &[
     "HC_QUIET_MS",
     "HC_READY_MS",
     "HC_RECONNECT_MS",
+    "HC_RECOVERY_DELAY_MS",
     "HC_RETAIN_MS",
     crate::rpc_stats::ENV,
     "HC_SETTLE_MS",

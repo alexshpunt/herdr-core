@@ -29,8 +29,6 @@ impl Core {
             "killed"
         } else if reason == "exited" && st.reg.terminals[&id].keep && exit.code.is_none() && exit.signal.is_some() {
             "signaled"
-        } else if reason == "exited" && st.reg.terminals[&id].keep && st.reg.terminals[&id].recovering {
-            "recovered"
         } else {
             reason
         };
@@ -42,6 +40,8 @@ impl Core {
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
+        let ended = self.recovery_exit(st, id, exit, reason);
+        let reason = ended.reason.as_str();
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
@@ -58,6 +58,9 @@ impl Core {
         }
         if let (Some(relay), Some(screen)) = (st.relays.get_mut(&id), st.screens.get_mut(&id)) {
             relay.flush(screen);
+        }
+        if ended.failed {
+            self.recovery_failed(st, id);
         }
         self.queue_resize_paints(st, id, None);
         for v in st.viewers.remove(&id).unwrap_or_default() {

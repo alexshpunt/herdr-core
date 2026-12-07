@@ -87,6 +87,7 @@ pub fn serve() -> io::Result<()> {
             kept.clone().recover_kept(true).await;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                kept.recovery_tick();
                 kept.clone().recover_kept(false).await;
             }
         });

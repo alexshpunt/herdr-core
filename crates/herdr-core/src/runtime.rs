@@ -21,6 +21,7 @@ mod documents;
 mod finish;
 mod holder_log;
 mod persistence;
+mod recovery;
 mod registry_store;
 use persistence::RegistryWriter;
 use registry_store::{RegistryStore, TerminalFacts};
@@ -231,6 +232,7 @@ impl Core {
             if t.activity_ms == 0 {
                 t.activity_ms = now_ms();
             }
+            t.migrate_legacy_recover();
             t.effective_sleep_after = t.sleep_after.unwrap_or(sleep_after);
             t.sleep_after_source = if t.sleep_after.is_some() { "override" } else { "machine" }.into();
             if t.state == "waking" {
@@ -882,6 +884,7 @@ impl Core {
                     t.program_started_ms = Some(now_ms());
                     t.activity_ms = now_ms();
                     t.reason = None;
+                    t.recovery_woke();
                     let wake_attempt_id = t.wake_attempt_id.take();
                     let started = t.clone();
                     self.emit(st, "woke", id, serde_json::json!({"pid": pid, "wake_attempt_id": wake_attempt_id}));
@@ -927,6 +930,7 @@ impl Core {
                 let created = t.clone();
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);
+                self.recovery_spawned(st, id, !restarted);
                 self.save(st);
                 Ok(created)
             }
@@ -939,7 +943,7 @@ impl Core {
                 Err("removed while starting".into())
             }
             (Err(e), Some(t)) if t.is_live() && (t.reason.is_some() || !waiting) => {
-                self.spawn_failed(st, id);
+                self.spawn_failed(st, id, &e);
                 Err(e)
             }
             (Err(e), _) => Err(e),

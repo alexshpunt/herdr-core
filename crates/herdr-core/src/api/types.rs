@@ -352,6 +352,11 @@ pub struct RunParams {
     #[arg(long)]
     #[serde(default)]
     pub keep: bool,
+    /// The recovery record, set before the program starts (needs `keep`): what the core runs again after a
+    /// loss, in which folder and with which environment overrides. See `terminal.keep`.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "recover", alias = "recovery")]
+    pub recovery: Option<Box<RecoveryParams>>,
     /// Then wait until it is not working, like `terminal.wait`, and return its
     /// output (the CLI waits unless --bg).
     #[arg(skip)]
@@ -452,19 +457,62 @@ pub struct KeepParams {
     pub terminal: String,
     /// Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.
     #[arg(long = "off", action = clap::ArgAction::SetFalse, default_value_t = true)]
+    #[serde(default = "keep_by_default")]
     pub keep: bool,
-    /// After `--`: a command to run once in place of the recovery shell after
-    /// the next loss; when it ends, however it ends, the shell starts. The core
-    /// never reads or derives it. Absent leaves it as it is; empty or `--off`
-    /// forgets it.
+    /// After `--`: the recovery command: after every loss the core runs it in
+    /// place of a shell, retrying with backoff while it fails; it is never
+    /// consumed. The core never reads or derives it. Folder and environment stay.
+    /// Absent leaves it as it is; empty or `--off` forgets it. Over the API it may also be the whole record
+    /// `{command, folder?, env?}`, which replaces command, folder and environment.
     #[arg(last = true)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(schema_with = "recover_schema")]
     pub recover: Option<Vec<String>>,
     /// Forget the recovery command, keep the terminal kept.
     #[arg(long, conflicts_with = "recover")]
     #[serde(skip)]
     #[schemars(skip)]
     pub no_recover: bool,
+    /// The recovery record: command, folder and environment, set as a whole. An empty command forgets
+    /// the record. Not with `recover`. Absent leaves it as it is.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<RecoveryParams>,
+    /// Only if the record's revision is this (0: it never had one); else `conflict`. Makes an update
+    /// compare-and-set.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_revision: Option<u64>,
+}
+
+fn keep_by_default() -> bool {
+    true
+}
+
+/// `recover` is the old argv, or the whole record (the API reads an object there as `recovery`).
+fn recover_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [
+            {"type": "array", "items": {"type": "string"}},
+            generator.subschema_for::<RecoveryParams>(),
+            {"type": "null"}
+        ]
+    })
+}
+
+/// What `terminal.run` and `terminal.keep` accept as the recovery record.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct RecoveryParams {
+    /// argv the core runs again after a loss; opaque to it. Empty forgets the record.
+    pub command: Vec<String>,
+    /// Working directory of the relaunch (default: the terminal's last folder, then its start folder).
+    /// A missing folder fails the attempt (`folder_missing`); the core never falls back to home.
+    #[serde(default)]
+    pub folder: Option<String>,
+    /// Overrides over the new core's environment, after `restart_env`. Launch variables only, never
+    /// credentials, API keys or tokens: the record is saved and shown as it is.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, JsonSchema)]

@@ -1072,6 +1072,196 @@
         ],
         "type": "object"
       },
+      "Recovery": {
+        "properties": {
+          "attempts": {
+            "default": 0,
+            "description": "Failed relaunches in a row.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "command": {
+            "description": "What runs again after a loss (argv, opaque to the core).",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Overrides over the new core's program environment, after `restart_env`. Launch variables only, never\ncredentials: the record is saved in the state file and shown by `terminal.get`.",
+            "type": "object"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryError"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How the last attempt failed; null once the program was stable."
+          },
+          "folder": {
+            "description": "Working directory of the relaunch; null: the terminal's last folder, then its start folder.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "last_attempt_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "next_attempt_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "revision": {
+            "description": "Goes up by one each time command, folder or environment change; not on the core's own attempts.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "stable_since_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/RecoveryState"
+          }
+        },
+        "required": [
+          "command",
+          "revision",
+          "state"
+        ],
+        "type": "object"
+      },
+      "RecoveryError": {
+        "properties": {
+          "exit_code": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/RecoveryErrorKind"
+          },
+          "message": {
+            "type": "string"
+          },
+          "ms": {
+            "description": "When it happened, milliseconds since the epoch.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "signal": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "message",
+          "ms"
+        ],
+        "type": "object"
+      },
+      "RecoveryErrorKind": {
+        "enum": [
+          "spawn_failed",
+          "exited_early",
+          "holder_lost",
+          "folder_missing",
+          "command_empty"
+        ],
+        "type": "string"
+      },
+      "RecoveryParams": {
+        "description": "What `terminal.run` and `terminal.keep` accept as the recovery record.",
+        "properties": {
+          "command": {
+            "description": "argv the core runs again after a loss; opaque to it. Empty forgets the record.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Overrides over the new core's environment, after `restart_env`. Launch variables only, never\ncredentials, API keys or tokens: the record is saved and shown as it is.",
+            "type": "object"
+          },
+          "folder": {
+            "default": null,
+            "description": "Working directory of the relaunch (default: the terminal's last folder, then its start folder).\nA missing folder fails the attempt (`folder_missing`); the core never falls back to home.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "type": "object"
+      },
+      "RecoveryState": {
+        "oneOf": [
+          {
+            "const": "armed",
+            "description": "Set, and nothing has failed: the program runs, or waits for its relaunch.",
+            "type": "string"
+          },
+          {
+            "const": "launching",
+            "description": "A relaunch was sent to the holder.",
+            "type": "string"
+          },
+          {
+            "const": "running",
+            "description": "The relaunched program runs (stable once `stable_since_ms` is set).",
+            "type": "string"
+          },
+          {
+            "const": "backoff",
+            "description": "The last attempt failed; the next one is at `next_attempt_ms`.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Many attempts in a row failed (`failed_after`); retries go on at the cap.",
+            "type": "string"
+          }
+        ]
+      },
       "RemoveResult": {
         "properties": {
           "removed": {
@@ -1221,7 +1411,7 @@
             ]
           },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), recovered (its recovery command\nended; the shell follows), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), exited_early (a relaunched\nrecovery command ended before it was stable; the core retries it),\nholder_lost (its holder died), stopped_by_restart (nothing ran it any more after a restart).",
             "type": [
               "string",
               "null"
@@ -1235,14 +1425,22 @@
             "type": "object"
           },
           "recover": {
-            "description": "Runs once in place of that shell after the next loss, then the shell\n(set with `keep`; opaque to the core). Null once used or forgotten.",
+            "description": "The recovery command (`recovery.command`), for clients that predate `recovery`. Absent without one.",
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What runs again in place of a shell after a loss, and how its attempts stand (set with `keep` or `run`;\nopaque to the core). Never consumed by a relaunch: cleared by an exit after the program was stable,\n`keep` with no command, `--off` or a kill. Its `command` is also shown as `recover`."
           },
           "reported": {
             "default": false,
@@ -1843,7 +2041,7 @@
             ]
           },
           "reason": {
-            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), recovered (its recovery command\nended; the shell follows), holder_lost (its holder\ndied), stopped_by_restart (nothing ran it any more after a restart).",
+            "description": "Why its program ended or is pending (`spawn_pending` means its initial\nspawn timed out, but the holder may still be starting it):\nexited, killed, server_stop, host_shutdown (Windows\nis ending the session, including logout), signaled (a kept program\ndied by signal without an exit code), exited_early (a relaunched\nrecovery command ended before it was stable; the core retries it),\nholder_lost (its holder died), stopped_by_restart (nothing ran it any more after a restart).",
             "type": [
               "string",
               "null"
@@ -1857,14 +2055,22 @@
             "type": "object"
           },
           "recover": {
-            "description": "Runs once in place of that shell after the next loss, then the shell\n(set with `keep`; opaque to the core). Null once used or forgotten.",
+            "description": "The recovery command (`recovery.command`), for clients that predate `recovery`. Absent without one.",
             "items": {
               "type": "string"
             },
-            "type": [
-              "array",
-              "null"
-            ]
+            "type": "array"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What runs again in place of a shell after a loss, and how its attempts stand (set with `keep` or `run`;\nopaque to the core). Never consumed by a relaunch: cleared by an exit after the program was stable,\n`keep` with no command, `--off` or a kill. Its `command` is also shown as `recover`."
           },
           "reported": {
             "default": false,
@@ -2012,13 +2218,14 @@
       "TerminalField": {
         "enum": [
           "restartable",
+          "recover",
           "address",
           "name",
           "labels",
           "argv",
           "cwd",
           "keep",
-          "recover",
+          "recovery",
           "state",
           "slept_at",
           "sleep_after",
@@ -2667,6 +2874,22 @@
           }
         },
         {
+          "description": "The recovery record, set before the program starts (needs `keep`): what the core runs again after a\nloss, in which folder and with which environment overrides. See `terminal.keep`.",
+          "name": "recover",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The recovery record, set before the program starts (needs `keep`): what the core runs again after a\nloss, in which folder and with which environment overrides. See `terminal.keep`."
+          }
+        },
+        {
           "description": "Remove it right after it exits (once a waiting parent has the exit code).",
           "name": "rm",
           "required": false,
@@ -3122,7 +3345,7 @@
       }
     },
     {
-      "description": "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. `recover` sets an argv that runs once instead of that shell after the next loss, then the shell; absent leaves it, empty forgets it. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.",
+      "description": "Set whether a live terminal restarts after loss, including death by signal without an exit code, and its recovery record. `recover` {command, folder?, env?} (`recovery` is an alias) sets what runs again instead of a shell after every loss; it is never consumed, a failed relaunch is retried with backoff (1.5 s doubling to 60 s, no limit) and the terminal never gets a shell while a command is set. `recover` as an argv sets the command only; absent leaves the record, an empty command forgets it. `expect_revision` makes the update compare-and-set (`conflict`); 0 means no record exists yet. `keep` defaults to true. An exit with a code after the program was stable, and an explicit kill, close the terminal and forget the record. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.",
       "errors": [
         {
           "code": -32000,
@@ -3144,33 +3367,78 @@
             "kind": "unavailable"
           },
           "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
         }
       ],
       "name": "terminal.keep",
       "paramStructure": "by-name",
       "params": [
         {
+          "description": "Only if the record's revision is this (0: it never had one); else `conflict`. Makes an update\ncompare-and-set.",
+          "name": "expect_revision",
+          "required": false,
+          "schema": {
+            "description": "Only if the record's revision is this (0: it never had one); else `conflict`. Makes an update\ncompare-and-set.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
           "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.",
           "name": "keep",
-          "required": true,
+          "required": false,
           "schema": {
+            "default": true,
             "description": "Keep this live terminal after loss. Existing streams end with the loss reason; reattach after `restarted`.",
             "type": "boolean"
           }
         },
         {
-          "description": "After `--`: a command to run once in place of the recovery shell after\nthe next loss; when it ends, however it ends, the shell starts. The core\nnever reads or derives it. Absent leaves it as it is; empty or `--off`\nforgets it.",
+          "description": "After `--`: the recovery command: after every loss the core runs it in\nplace of a shell, retrying with backoff while it fails; it is never\nconsumed. The core never reads or derives it. Folder and environment stay.\nAbsent leaves it as it is; empty or `--off` forgets it. Over the API it may also be the whole record\n`{command, folder?, env?}`, which replaces command, folder and environment.",
           "name": "recover",
           "required": false,
           "schema": {
-            "description": "After `--`: a command to run once in place of the recovery shell after\nthe next loss; when it ends, however it ends, the shell starts. The core\nnever reads or derives it. Absent leaves it as it is; empty or `--off`\nforgets it.",
-            "items": {
-              "type": "string"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/RecoveryParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "After `--`: the recovery command: after every loss the core runs it in\nplace of a shell, retrying with backoff while it fails; it is never\nconsumed. The core never reads or derives it. Folder and environment stay.\nAbsent leaves it as it is; empty or `--off` forgets it. Over the API it may also be the whole record\n`{command, folder?, env?}`, which replaces command, folder and environment."
+          }
+        },
+        {
+          "description": "The recovery record: command, folder and environment, set as a whole. An empty command forgets\nthe record. Not with `recover`. Absent leaves it as it is.",
+          "name": "recovery",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecoveryParams"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The recovery record: command, folder and environment, set as a whole. An empty command forgets\nthe record. Not with `recover`. Absent leaves it as it is."
           }
         },
         {

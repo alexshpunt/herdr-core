@@ -629,6 +629,10 @@ fn mirror_event(core: &Core, m: &Machine, p: Value) {
     core.deliver(&mut st, kind, address, data, &record, was.as_ref());
 }
 
+/// What every `recovery.*` event carries of the record besides its definition.
+const RECOVERY_FACTS: [&str; 7] =
+    ["revision", "state", "attempts", "last_attempt_ms", "next_attempt_ms", "stable_since_ms", "error"];
+
 /// An event's change, applied to a terminal record (see schema/README.md).
 fn apply(record: &mut Value, kind: &str, data: &Value) {
     let set = |record: &mut Value, keys: &[&str]| keys.iter().for_each(|k| record[*k] = data[*k].clone());
@@ -658,6 +662,24 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
                     record.as_object_mut().map(|r| r.remove("recover"));
                 } else {
                     record["recover"] = recover.clone();
+                }
+            }
+        }
+        "recovery.armed" => {
+            let mut recovery = serde_json::json!({"command": data["command"], "folder": data["folder"], "env": {}});
+            for key in RECOVERY_FACTS {
+                recovery[key] = data[key].clone();
+            }
+            record["recover"] = data["command"].clone();
+            record["recovery"] = recovery;
+        }
+        "recovery.cleared" => {
+            record.as_object_mut().map(|r| (r.remove("recovery"), r.remove("recover")));
+        }
+        kind if kind.starts_with("recovery.") => {
+            if let Some(recovery) = record.get_mut("recovery").and_then(Value::as_object_mut) {
+                for key in RECOVERY_FACTS {
+                    recovery.insert(key.into(), data[key].clone());
                 }
             }
         }
@@ -695,7 +717,8 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
     }
     // A mirror keeps the capability of its owner, not that of the relay.
     if record.get("restartable").is_some()
-        && matches!(kind, "keep" | "slept" | "waking" | "woke" | "wake_failed" | "finished" | "lost")
+        && (matches!(kind, "keep" | "slept" | "waking" | "woke" | "wake_failed" | "finished" | "lost")
+            || kind.starts_with("recovery."))
     {
         record["restartable"] = (record["keep"] == true
             && record["recover"].as_array().is_some_and(|argv| !argv.is_empty())

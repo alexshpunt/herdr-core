@@ -237,7 +237,36 @@ impl Core {
         }
     }
 
+    /// A lost terminal that waits for its next recovery attempt: the next one is now.
+    fn retry_now(&self, id: u32) -> bool {
+        let mut st = self.lock();
+        let Some(t) = st.reg.terminals.get_mut(&id) else { return false };
+        let lost = t.keep && t.is_live() && !t.sleeping && t.pid.is_none() && t.holder.is_none();
+        match t.recovery.as_mut().filter(|_| lost) {
+            Some(recovery) => {
+                recovery.next_attempt_ms = Some(now_ms());
+                true
+            }
+            None => false,
+        }
+    }
+
     pub(crate) async fn restart_terminal(self: &Arc<Self>, id: u32) -> Result<crate::terminals::Terminal, RpcError> {
+        if self.retry_now(id) {
+            // Nothing runs: there is no program to end first, so the attempt starts at once.
+            self.relaunch_all(vec![id], false, false).await;
+            self.wait_for(Duration::from_secs(10), |st| {
+                st.reg.terminals.get(&id).is_none_or(|t| t.pid.is_some() || t.holder.is_none())
+            })
+            .await;
+            return self
+                .lock()
+                .reg
+                .terminals
+                .get(&id)
+                .cloned()
+                .ok_or_else(|| RpcError::new("not_found", "terminal removed", ""));
+        }
         let result = {
             let mut st = self.lock();
             let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
@@ -389,20 +418,28 @@ impl Core {
                 .get(&id)
                 .filter(|t| t.state == "waking")
                 .ok_or_else(|| RpcError::new("not_found", "terminal removed or no longer waking", ""))?;
-            let cwd = t
-                .last_cwd
-                .as_ref()
-                .filter(|p| std::path::Path::new(p).is_dir())
-                .cloned()
-                .unwrap_or_else(|| t.cwd.clone());
-            let env = crate::api::child_env(base, t.restart_env.clone());
+            let recovery = t
+                .recovery
+                .clone()
+                .filter(|r| !r.command.is_empty())
+                .ok_or_else(|| RpcError::new("not_eligible", "no recovery command", "set a recovery command"))?;
+            if let Some((_, message)) = recovery.precheck() {
+                return Err(RpcError::new("spawn_failed", message, "check the recovery command and folder"));
+            }
+            let cwd = recovery.folder.clone().unwrap_or_else(|| {
+                t.last_cwd
+                    .as_ref()
+                    .filter(|p| std::path::Path::new(p).is_dir())
+                    .cloned()
+                    .unwrap_or_else(|| t.cwd.clone())
+            });
+            // The new core's environment, then what the launcher sent, then the record's own.
+            let mut overrides = t.restart_env.clone();
+            overrides.extend(recovery.env.clone());
+            let env = crate::api::child_env(base, overrides);
             let resume = crate::resume::Resume::new(&self.paths.state);
             let (env, scope) = crate::api::terminal_env(self, id, &cwd, env, resume.as_ref());
-            let argv = t
-                .recover
-                .clone()
-                .filter(|a| !a.is_empty())
-                .ok_or_else(|| RpcError::new("not_eligible", "no recovery command", "set a recovery command"))?;
+            let argv = recovery.command;
             let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
             if let std::collections::hash_map::Entry::Vacant(entry) = st.screens.entry(id) {
                 let screen = std::fs::read(self.snapshot_path(id))

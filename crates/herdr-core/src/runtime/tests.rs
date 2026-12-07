@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 
+mod recovery;
 mod restart;
 mod terminal_replies;
 
@@ -22,7 +23,7 @@ async fn waking_is_announced_before_waiting_for_a_holder() {
             .unwrap();
         let t = st.reg.terminals.get_mut(&id).unwrap();
         t.state = "asleep".into();
-        t.recover = Some(vec!["sh".into()]);
+        t.arm_recovery_command(vec!["sh".into()]);
         core.subscribe(
             &mut st,
             Filter::default(),
@@ -74,7 +75,7 @@ async fn wake_returns_the_spawn_acknowledgement_even_if_exit_is_already_recorded
             .unwrap();
         let t = st.reg.terminals.get_mut(&id).unwrap();
         t.state = "asleep".into();
-        t.recover = Some(vec!["sh".into()]);
+        t.arm_recovery_command(vec!["sh".into()]);
         st.screens.insert(id, Screen::new(80, 24, 1 << 20));
         st.holders.push(Link { writer, pid: 0, instance: "fake".into(), current: true, bye, bye_rx: None });
         id

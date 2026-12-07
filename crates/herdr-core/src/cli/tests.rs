@@ -79,6 +79,19 @@ fn get_keeps_an_unsent_first_message_visible_to_people() {
 }
 
 #[test]
+fn get_shows_a_recovery_record_to_people_with_environment_names_only() {
+    let t = json!({
+        "address": "t1", "argv": ["pi"], "state": "live",
+        "recovery": {"state": "backoff", "revision": 3, "attempts": 2, "next_attempt_ms": 0,
+            "error": {"kind": "exited_early", "message": "it exited with code 7"},
+            "env": {"HC_REC": "s3cr3t-launch-value"}},
+    });
+    let text = describe(&t);
+    assert!(text.contains("recovery: backoff (revision 3, attempts 2), last failure: it exited with code 7"), "{text}");
+    assert!(text.contains("environment: HC_REC") && !text.contains("s3cr3t"), "{text}");
+}
+
+#[test]
 fn every_api_method_has_a_command_or_is_api_only() {
     Cli::command().debug_assert();
     for method in crate::api::METHOD_NAMES {

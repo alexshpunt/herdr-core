@@ -21,6 +21,7 @@ pub mod paths;
 pub mod picker;
 pub mod platform;
 pub mod put;
+pub mod recovery;
 pub mod relay;
 pub mod releases;
 pub mod remote;

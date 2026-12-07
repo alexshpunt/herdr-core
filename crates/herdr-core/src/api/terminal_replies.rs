@@ -35,6 +35,7 @@ macro_rules! terminal_fields {
         #[serde(rename_all = "snake_case")]
         enum TerminalField {
             Restartable,
+            Recover,
             $($variant),+
         }
 
@@ -43,6 +44,11 @@ macro_rules! terminal_fields {
                 match self {
                     Self::Restartable => {
                         record.insert("restartable", t.restartable().into());
+                    }
+                    Self::Recover => {
+                        if let Some(command) = t.recover_argv() {
+                            record.insert("recover", serde_json::to_value(command)?);
+                        }
                     }
                     $(Self::$variant => {
                         $(if $omit(&t.$field) {
@@ -64,7 +70,7 @@ terminal_fields! {
     Argv: argv,
     Cwd: cwd,
     Keep: keep,
-    Recover: recover unless Option::is_none,
+    Recovery: recovery unless Option::is_none,
     State: state,
     SleptAt: slept_at,
     SleepAfter: sleep_after,

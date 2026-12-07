@@ -63,6 +63,11 @@ For a terminal you want to keep even if its program is lost, use `hc run --keep`
 Recovery starts a fresh shell, never reruns the task.
 A normal exit or an explicit kill still ends it.
 
+To bring the program back instead, give the terminal a recovery command:
+`hc keep <t> -- <argv>`. After every loss (a reboot, a Core crash, a lost holder) the core runs it again, never
+a shell in its place, and keeps it until you replace or forget it (`--no-recover`, `--off`). If it fails or dies
+at once, the core retries it with growing delays (1.5 s up to 60 s) and shows the error in `hc get`.
+
 To show a lost kept program's last saved screen above the new shell, set
 `restore_screen = true` in the same config.toml described below. It defaults
 to false. Changes apply at the next recovery. A divider marks where the old

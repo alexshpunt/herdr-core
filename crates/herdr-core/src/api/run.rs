@@ -94,6 +94,14 @@ pub(super) async fn start(
     template: Option<crate::templates::Template>,
 ) -> Result<Terminal, RpcError> {
     not_stopping(&core.lock())?;
+    if let Some(recovery) = &p.recovery {
+        if !p.keep {
+            return Err(RpcError::invalid_params("a recovery command needs keep"));
+        }
+        if recovery.command.is_empty() {
+            return Err(RpcError::invalid_params("recovery.command is empty: leave recovery out instead"));
+        }
+    }
     core.ensure_holder().await.map_err(|e| {
         RpcError::new(
             "unavailable",
@@ -169,6 +177,9 @@ pub(super) async fn start(
         terminal.scope = Some(scope);
         terminal.resume = resume;
         terminal.restart_env = p.env;
+        if let Some(recovery) = p.recovery {
+            terminal.arm_recovery(recovery.command, recovery.folder, recovery.env);
+        }
         terminal.holder = Some(instance);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
