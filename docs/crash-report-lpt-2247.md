@@ -147,6 +147,21 @@ regenerates its `report.md` and JSON.
 The Core stays generic. It stores and relaunches an opaque command with a folder, environment overrides and a parent. It
 does not know what Pi, a session or a model is. The Pi integration and the GUI v2 runtime own the content of the command.
 
+### 2.0 One environment allow-list
+
+One list serves the record's `env` (2.1), what the App and Pi send (2.2) and what GUI v2 stores and restores (2.3). It
+lives here, and both sides test against it. LPT-2250 confirms it against `rpc-pane-runtime.ts` before it is frozen.
+
+- **Included:** `PI_CODING_AGENT_DIR` (also derived from `--agent-dir`), `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`,
+  `PI_TELEMETRY`, the profile variables, and the `HERDR_*` and `PI_HERDR_*` variables the Herdr extensions read.
+- **Not stored:** `PI_CODING_AGENT` and `AI_AGENT` (the runtime sets them itself).
+- **Excluded:** the runtime's own markers (`PI_HERDR_PANE_RECOVERY`, the fence, view, error and owner variables), the
+  `CORE_ENV` set (`HC_SCOPE`, `OSC7577_TOKEN`, `HC_TERMINAL_*`, `COLUMNS`, `LINES`, `PWD`, `OLDPWD`, `_`, `SHLVL`), and
+  everything that changes with a boot or a login: `PATH`, `XDG_*`, `WSL_INTEROP`, `SSH_AUTH_SOCK`, `DBUS_*`, `DISPLAY`,
+  `TERM`.
+- **Never credentials.** Any name that looks like one (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`) is never stored,
+  even if a future profile variable matches the rest of the list.
+
 ### 2.1 LPT-2248: the Core's durable recovery record
 
 **What it replaces.** The one-shot `recover` argv. The record is stored in `terminals.json` per terminal, is written
@@ -176,8 +191,7 @@ array and treats it as `command` only (folder and env stay as they are). `termin
 (equal to `recovery.command`) and `restartable`. Unlike the old field, `recover` no longer disappears after a
 relaunch.
 
-**What `env` may hold.** Only the allow-listed launch variables of 2.2 (agent dir, offline and telemetry switches,
-profile and Herdr variables). Never credentials, API keys or tokens: the record is stored in `terminals.json`, shown by
+**What `env` may hold.** Only the allow-listed launch variables of 2.0. Never credentials, API keys or tokens: the record is stored in `terminals.json`, shown by
 `terminal.get` and carried by events. The Core does not filter by value, so the senders (2.2, 2.3) own the allow-list,
 and `recovery.attempt` lists key names only.
 
@@ -215,7 +229,7 @@ launcher that puts the variables into the record.
 **Relaunch order and spacing (the "Overloaded" report).** One recovery pass launches parents before children, with
 `recovery_stagger_ms` between launches (default 750 ms; a config key). Six terminals start over 4 s, thirty over about
 22 s. Only the Core sees all kept terminals at once, so the spacing belongs here and not in Pi. Pi adds its part in 2.2:
-a recovered Pi starts no model call on its own.
+a recovered Pi continues an interrupted turn and retries provider errors with backoff.
 
 **Names.** The relaunch keeps `name` and `labels`. The laptop's null names come from terminals created without a name,
 so the App should send `name` (not only `herdr.helper-name`) for helpers it wants to find again.
@@ -239,16 +253,15 @@ on every `agent_end`.
 - `folder`: the session's working directory. After a teleport it is the new folder. The integration updates `folder`
   and the session file in one `keep` call, so the Core never holds a new folder with an old session. A missing folder
   at recovery is reported by the Core as `folder_missing` and retried; it does not fall back to `$HOME`.
-- `env`: the variables the launch needs and nothing else: `PI_CODING_AGENT_DIR`, `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`,
-  `PI_TELEMETRY`, the profile variables and the Herdr variables the extension reads. The App sends the same set as
-  `env` in `terminal.run`, so the record exists before Pi has started (closes the window in C6). Helpers a Pi launches
-  with `hc run` must pass the same set through the API, not the CLI.
+- `env`: the allow-list of 2.0 and nothing else. The App sends the same set as `env` in `terminal.run`, so the record
+  exists before Pi has started (closes the window in C6). Helpers a Pi launches with `hc run` must pass the same set
+  through the API, not the CLI.
 - `model`, `thinking`, `profile`: flags of the command, so the recovered Pi is the same agent.
 - `mode`: `--herdr-workflow-recovery` makes the recovered Pi report `startup: recovered` and reopen the session.
-  **Pending the user's decision:** whether an interrupted turn continues by itself after recovery. The proposal is that
-  it starts no turn on its own, even if one was running; this, with the Core's spacing, avoids the provider
-  "Overloaded" burst, and a parent's note or the user restarts the work. If the user chooses auto-continue, only this
-  flag's behavior changes, not the record.
+  **User decision (2026-12-07):** an agent that was in the middle of a turn continues that turn on its own; an idle
+  agent just reopens and waits. The Core's parents-first 750 ms spacing staggers the continuations, and a continuing Pi
+  retries provider errors such as "Overloaded" with backoff instead of giving up. Pi must record that a turn was running
+  (so a continue is possible after a restart), and a turn that was not running is never started.
 - Labels it keeps: `herdr.space`, `herdr.tab`, `herdr.project`, `herdr.pi` (refreshed by the new process) and `name`.
 
 **What it must not do.** Pi clears the record only when the user quits it on purpose, never on a shutdown during a loss
@@ -256,25 +269,24 @@ on every `agent_end`.
 
 ### 2.3 LPT-2250: GUI v2 environment allow-list and TUI fallback
 
-- Replace the whole-environment hash with a comparison over an allow-list. Proposed (LPT-2250 confirms it against what
-  the launch really depends on): `PI_CODING_AGENT_DIR`, `PI_OFFLINE`, the profile variables and the Herdr variables the
-  pane runtime reads. Nothing else is compared: `PATH`, `XDG_SESSION_ID`, `WSL_INTEROP`, `SSH_AUTH_SOCK`, `DBUS_*`,
-  `DISPLAY`, `TERM`, `COLUMNS`/`LINES`, `PWD` and every other boot- or login-varying value. `plan.env` stores the
-  allow-listed subset itself (not only a hash), so a mismatch can name the variable.
-- A mismatch is not a failure. `recover` reopens the saved session as a Pi TUI on the same session and folder
-  (`herdr.view=tui`; `herdr.rpc.error` says why) and keeps running as that Pi. It exits non-zero only when even the TUI
-  cannot start; the Core's backoff (2.1) then retries and the terminal never becomes a shell.
+- Restore instead of compare. Replace the whole-environment hash with the allow-list of 2.0. `plan.env` stores the
+  allow-listed values themselves. On recover the runtime re-applies them over the new Core's environment and reopens GUI
+  v2 as before. A differing value is not a reason to leave GUI v2; `herdr.rpc.error` only names the variables that were
+  restored. Without this, every Core restart from a different login would drop the user out of GUI v2 for no real reason.
+- Pi falls back to a TUI on the same session and folder only when GUI v2 itself cannot start: the plan or entry is
+  missing, the RPC writer or broker fails to start, or the plan version is unknown (`herdr.view=tui`; `herdr.rpc.error`
+  says why). The process keeps running as that Pi. It exits non-zero only when even the TUI cannot start; the Core's
+  backoff (2.1) then retries and the terminal never becomes a shell.
 - The runtime installs `recover` through `terminal.keep` with the record fields of 2.2 and re-arms after a reopen. By the
   code, the reopened TUI does not re-arm: `followSession` returns early when `PI_HERDR_PANE_RECOVERY` is set and the
   session did not change. LPT-2250 verifies this and removes the early return for the `keep` call.
-- Test: a GUI v2 stand-in in the harness (needs a Stereo View checkout) must show `exe2` and `mgrb` back as Pi on their
-  sessions after every case, as TUI when the environment differs.
+- Test: a GUI v2 stand-in in the harness (a Stereo View checkout plus a pane process) must show `exe2` and `mgrb` back
+  as GUI v2 on their own sessions after every case, and as TUI only in an injected case where GUI v2 fails to start.
 
 ### 2.4 Open points for the managers
 
 1. Accepted: `stable_after` 30 s and `recovery_stagger_ms` 750 ms as defaults; both are config keys.
 2. Whether `failed` raises an App notification. The Core only exposes the state and the event.
-3. The allow-list contents (2.3) and the exact `env` set the App sends (2.2) need the App and Stereo View owners.
-4. Pending the user: whether an interrupted turn auto-continues after recovery (2.2 `mode`).
-5. Outside the epic: keep a `wsl.exe` client attached or raise `instanceIdleTimeout` so the VM does not power off (C1),
+3. The allow-list (2.0) is confirmed against the runtime code by LPT-2250 and against the App's launch by LPT-2249.
+4. Outside the epic: keep a `wsl.exe` client attached or raise `instanceIdleTimeout` so the VM does not power off (C1),
    and run the laptop Core as the user so OSC 7577 resume works (C4).
