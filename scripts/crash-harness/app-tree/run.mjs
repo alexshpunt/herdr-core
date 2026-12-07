@@ -12,14 +12,14 @@ import {
   app, appDo, closeApp, coreLog, createRuntime, hc, infrastructure, installStereoMod, killApp, killAll, marked, powerOffWsl, sleep, startApp,
   writeAppProfile, writeBoot, cleanEnvironment, screenshot, closePrivateDesktop,
 } from './lib/stand.mjs';
-import { buildTree, inspect, placement, prepareProfile, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
+import { buildTree, inspect, placement, prepareProfile, sendMessage, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
 import { markdownReport } from './lib/report.mjs';
 
 const CASES = ['core-kill', 'holder-kill', 'reboot', 'storm'];
 const EXTRA = ['storm-core', 'reboot-twice'];
 
 function parse(argv) {
-  const o = { cases: CASES, distro: 'Ubuntu', stormRestarts: 5, stormUptime: 8, settle: 60, midTurn: ['exe1', 'exe2'], guiV2: ['mgrb', 'exe2'] };
+  const o = { cases: CASES, distro: 'Ubuntu', stormRestarts: 5, stormUptime: 8, settle: 60, midTurn: ['exe1', 'exe2'], guiV2: ['exe2', 'exe3'] };
   for (let i = 0; i < argv.length; i++) {
     const [key, inline] = argv[i].split('=');
     const value = () => inline ?? argv[++i];
@@ -233,7 +233,8 @@ async function runCase(kind, o) {
 
     result.midTurn = {};
     for (const name of o.midTurn) {
-      result.midTurn[name] = await startMidTurn({ ...w, hcCall: hc, id: w.id }, name, provider);
+      // The message goes through the App, as a user's or a parent's does; it reaches a GUI v2 pane too.
+      result.midTurn[name] = await startMidTurn({ ...w, hcCall: hc, id: w.id }, name, provider, 120_000, text => sendMessage(w, before[name].address, text));
       log(id, `${name}: mid-turn ${result.midTurn[name].ok ? 'running' : `NOT running (${result.midTurn[name].reason})`}`);
     }
     result.faultAt = Date.now();
