@@ -198,7 +198,8 @@ export async function startApp(w, { timeoutMs = 60_000 } = {}) {
  */
 export function screenshot(w, file) {
   try {
-    if (!w.appPid) return null;
+    // Off unless asked for: the desktop is shared, and a window can be covered by another team's window.
+    if (!w.appPid || process.env.HARNESS_SCREENSHOTS !== '1') return null;
     const target = winPath(file);
     const script = [
       'Add-Type -AssemblyName System.Drawing',

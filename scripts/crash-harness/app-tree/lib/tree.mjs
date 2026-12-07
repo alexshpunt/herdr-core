@@ -59,7 +59,10 @@ export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
     // Say why: what the App and the Core know about this Pi.
     const seen = inspect(w, row.address);
     const labels = row.labels ?? {};
-    throw new Error(`${error.message}; Pi identity ${JSON.stringify({ keep: row.keep, labels, app: Object.fromEntries(Object.entries(seen).filter(([key]) => !/timeline|screen/.test(key))) }).slice(0, 1800)}`);
+    let pi = {};
+    try { pi = JSON.parse(labels['herdr.pi'] ?? '{}'); } catch { /* not JSON */ }
+    const keys = Object.fromEntries(Object.entries(labels).filter(([key]) => /^herdr\.(view|rpc|keep)/.test(key)));
+    throw new Error(`${error.message}; Pi label ${JSON.stringify({ ...pi, models: undefined })}; other labels ${JSON.stringify(keys)}; Core pid ${row.pid}; keep ${row.keep}; App ${JSON.stringify(Object.fromEntries(Object.entries(seen).filter(([key]) => !/timeline|screen|history/.test(key)))).slice(0, 600)}`);
   }
   const begin = Date.now();
   while (Date.now() - begin < timeoutMs) {
