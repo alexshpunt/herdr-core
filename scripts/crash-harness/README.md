@@ -52,7 +52,8 @@ Options: `--launch api|cli` (default `api`: terminals start through the API with
 the App; `cli`: `hc run`, the core's environment only), `--pi-start-delay <s>` (delay Pi's start to model a slow cold
 machine), `--restore-screen` (the Core keeps each screen across a loss so the report can show what a failed recovery
 printed; it changes no recovery logic), `--settle <s>`, `--storm-restarts`, `--storm-uptime`, `--expect-failures` (exit 0
-even when terminals are lost, for use while a bug is known).
+even when terminals are lost, for use while a bug is known). Cores with the durable recovery record (LPT-2248) bring
+every terminal back on its Pi session, so the harness runs without it.
 
 ## How a Core comes back
 
