@@ -134,7 +134,9 @@ export async function stopReaches(w, provider, child, label, { timeoutMs = 60_00
   const since = Date.now();
   const sent = sendMessage(w, child.address, `PING-${label}-${child.name} please answer briefly`);
   if (!sent.ok) return { ok: false, reason: `message not delivered: ${sent.reason}` };
-  const pattern = new RegExp(`herdr:(?:[\\w.-]+/)?${child.address}\\b`);
+  // The stop notice is a message from the child: `<hc from="<address> <name>">… Sub-agent in herdr:<address> stopped …</hc>`. A notice about
+  // the child's parent that merely lists the child among its pending helpers must not count.
+  const pattern = new RegExp(`^<hc from="(?:[\\w.-]+/)?${child.address} `);
   const begin = Date.now();
   while (Date.now() - begin < timeoutMs) {
     const request = provider.requests.find(item => item.at > since && pattern.test(item.users?.at(-1) ?? '') && /stopped|exited/.test(item.users.at(-1)));

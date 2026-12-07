@@ -3,7 +3,8 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { basename } from 'node:path';
 import { hc } from './sandbox.mjs';
 
-export const VOLATILE_LABELS = new Set(['herdr.pi', 'herdr.rpc', 'herdr.rpc.transition', 'herdr.rpc.error', 'herdr.view']);
+// `herdr.app.request` is the id of the App's launch request: the App publishes a new one when it reconnects to a new Core.
+export const VOLATILE_LABELS = new Set(['herdr.pi', 'herdr.rpc', 'herdr.rpc.transition', 'herdr.rpc.error', 'herdr.view', 'herdr.app.request']);
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'nu']);
 
 function cmdline(pid) {
