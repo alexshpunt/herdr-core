@@ -171,6 +171,16 @@ and `env` as `recover`.
 The terminal's `parent`, `name` and `labels` are not part of the record. They are terminal fields that a relaunch must
 keep as they are (the harness shows they survive today).
 
+**Compatibility.** An older App or integration keeps working. `terminal.keep` still accepts the old `recover` argv
+array and treats it as `command` only (folder and env stay as they are). `terminal.get` still returns `recover`
+(equal to `recovery.command`) and `restartable`. Unlike the old field, `recover` no longer disappears after a
+relaunch.
+
+**What `env` may hold.** Only the allow-listed launch variables of 2.2 (agent dir, offline and telemetry switches,
+profile and Herdr variables). Never credentials, API keys or tokens: the record is stored in `terminals.json`, shown by
+`terminal.get` and carried by events. The Core does not filter by value, so the senders (2.2, 2.3) own the allow-list,
+and `recovery.attempt` lists key names only.
+
 **When it changes.**
 
 1. `terminal.keep` or `terminal.run` sets it: `state=armed`, `revision+1`. Setting an identical record does not bump the
@@ -234,9 +244,11 @@ on every `agent_end`.
   `env` in `terminal.run`, so the record exists before Pi has started (closes the window in C6). Helpers a Pi launches
   with `hc run` must pass the same set through the API, not the CLI.
 - `model`, `thinking`, `profile`: flags of the command, so the recovered Pi is the same agent.
-- `mode`: `--herdr-workflow-recovery` makes the recovered Pi report `startup: recovered`, reopen the session and wait.
-  It starts no turn on its own, even if one was running; this, with the Core's spacing, avoids the provider
-  "Overloaded" burst. A parent's note or the user restarts the work.
+- `mode`: `--herdr-workflow-recovery` makes the recovered Pi report `startup: recovered` and reopen the session.
+  **Pending the user's decision:** whether an interrupted turn continues by itself after recovery. The proposal is that
+  it starts no turn on its own, even if one was running; this, with the Core's spacing, avoids the provider
+  "Overloaded" burst, and a parent's note or the user restarts the work. If the user chooses auto-continue, only this
+  flag's behavior changes, not the record.
 - Labels it keeps: `herdr.space`, `herdr.tab`, `herdr.project`, `herdr.pi` (refreshed by the new process) and `name`.
 
 **What it must not do.** Pi clears the record only when the user quits it on purpose, never on a shutdown during a loss
@@ -260,8 +272,9 @@ on every `agent_end`.
 
 ### 2.4 Open points for the managers
 
-1. `stable_after` 30 s and `recovery_stagger_ms` 750 ms are proposals; both are config keys.
+1. Accepted: `stable_after` 30 s and `recovery_stagger_ms` 750 ms as defaults; both are config keys.
 2. Whether `failed` raises an App notification. The Core only exposes the state and the event.
 3. The allow-list contents (2.3) and the exact `env` set the App sends (2.2) need the App and Stereo View owners.
-4. Outside the epic: keep a `wsl.exe` client attached or raise `instanceIdleTimeout` so the VM does not power off (C1),
+4. Pending the user: whether an interrupted turn auto-continues after recovery (2.2 `mode`).
+5. Outside the epic: keep a `wsl.exe` client attached or raise `instanceIdleTimeout` so the VM does not power off (C1),
    and run the laptop Core as the user so OSC 7577 resume works (C4).

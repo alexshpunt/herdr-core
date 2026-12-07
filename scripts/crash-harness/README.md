@@ -38,7 +38,11 @@ node scripts/crash-harness/harness.mjs \
   --out results --cases core-kill,holder-kill,reboot,storm --restore-screen --no-gui
 ```
 
-`run-job.sh` wraps this with the paths used on ZinPC. Output: `report.md`, one `<case>.json` per case (before/after
+Prepare three things next to the checkout: the built Core (`cargo build`), Pi installed from npm
+(`npm install @earendil-works/pi-coding-agent` in a scratch folder) and a copy of the installed `herdr-orchestration`
+Pi extension. `run-job.sh` wraps the command above and finds them by default under `HARNESS_BASE`
+(`src/target/debug/herdr-core`, `pi/`, `integration/herdr-orchestration`; override with `HARNESS_CORE`, `HARNESS_PI_CLI`,
+`HARNESS_INTEGRATION`, `HARNESS_WORK`, `HARNESS_OUT`). Run it on a test machine, never next to a Core you use. Output: `report.md`, one `<case>.json` per case (before/after
 snapshots, timeline, screens, core log) and one `<case>.provider.jsonl` (what the fake provider received).
 
 Options: `--launch api|cli` (default `api`: terminals start through the API with the launcher's environment as `env`, like
