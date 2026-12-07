@@ -301,6 +301,8 @@ async function runCase(kind, o) {
     const file = screenshot(w, join(w.appHome, 'error.png'));
     if (file) copyFileSync(file, join(o.out, `${id}.error.png`));
     result.appStatus = app(w, ['status'], { allowFail: true, timeout: 10_000 });
+    result.appAgents = app(w, ['do', 'agent.list', '{}'], { allowFail: true, timeout: 10_000 });
+    result.appWorld = app(w, ['ls'], { allowFail: true, timeout: 10_000 });
   } finally {
     try { result.appLog = existsSync(join(w.logs, 'app.log')) ? readFileSync(join(w.logs, 'app.log'), 'utf8').split('\n').slice(-40) : []; } catch { /* no log */ }
     try { await closeApp(w); } catch { killApp(w); }

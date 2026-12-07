@@ -67,8 +67,11 @@ export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
 /** The exact App address (`<machine>/<terminal>`) of a Core terminal id. */
 export function appAddress(w, terminal) {
   if (terminal.includes('/')) return terminal;
-  w.localMachine ??= appDo(w, 'machine.list', {}, { allowFail: true })?.local?.name;
-  return w.localMachine ? `${w.localMachine}/${terminal}` : terminal;
+  // The machine part is the App's own name for the Core's machine (in WSL mode `wsl`); ask `agent.list` instead of guessing.
+  const find = () => (appDo(w, 'agent.list', {}, { allowFail: true }).agents ?? []).find(agent => String(agent.terminal).split('/').at(-1) === terminal)?.terminal;
+  w.appAddresses ??= {};
+  w.appAddresses[terminal] ??= find();
+  return w.appAddresses[terminal] ?? terminal;
 }
 
 /** Where each agent sits in the App: space id, tab id and the tab's name, by Core terminal id (from `agent.list`). */
