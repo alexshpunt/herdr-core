@@ -11,11 +11,14 @@ const encode = calls => `@@CALL:${Buffer.from(JSON.stringify(calls)).toString('b
 
 /** The workflow profile every agent starts with: the fake model, no thinking, no fallback. Resolves with its id. */
 export function prepareProfile(w) {
+  const id = 'crash-test';
+  const profile = { model: 'fake/fake-1', fallbackModel: null, thinking: 'off' };
   const got = appDo(w, 'workflow.get');
-  const profiles = got.profiles ?? got.roles ?? got.workflow?.profiles ?? [];
-  const id = (profiles[0]?.id ?? profiles[0]?.name) ?? 'feature';
-  appDo(w, 'workflow.set', { profile: id, model: 'fake/fake-1', fallbackModel: null, thinking: 'off' });
-  return { id, profiles };
+  const exists = (got.profiles ?? []).some(p => p.id === id);
+  const done = exists
+    ? appDo(w, 'workflow.set', { profile: id, ...profile })
+    : appDo(w, 'workflow.add', { id, name: 'Crash test', description: 'Every agent of the crash test tree', ...profile });
+  return { id, profiles: done.profiles ?? got.profiles ?? [] };
 }
 
 /** What the conductor is told to do: start its two managers, each of which starts its executors. */
@@ -33,7 +36,7 @@ export function conductorTask(w, profile) {
 export async function buildTree(w, profile, { timeoutMs = 240_000 } = {}) {
   for (const spec of LAYOUT) mkdirSync(join(w.proj, spec.name), { recursive: true });
   const cond = LAYOUT[0];
-  appDo(w, 'space.new', { name: cond.name, tab: cond.name, folder: join(w.proj, cond.name), argv: ['pi'], profile, task: conductorTask(w, profile), focus: false });
+  appDo(w, 'space.new', { name: cond.name, tab: cond.name, folder: join(w.proj, cond.name), argv: ['pi'], task: conductorTask(w, profile), focus: false });
   const begin = Date.now();
   let last = [];
   while (Date.now() - begin < timeoutMs) {
@@ -77,14 +80,23 @@ export function placement(world) {
 
 /** The App's view of an agent (pid and session of the Pi it talks to). */
 export function inspect(w, terminal) {
-  return appDo(w, 'agent.inspect', { terminal, lines: 0, screen: false }, { allowFail: true });
+  const plain = appDo(w, 'agent.inspect', { terminal, lines: 0, screen: false }, { allowFail: true });
+  if (!plain.error || terminal.includes('/')) return plain;
+  // An exact App address is `<machine>/<terminal>`.
+  w.localMachine ??= appDo(w, 'machine.list', {}, { allowFail: true })?.local?.name;
+  if (!w.localMachine) return plain;
+  w.appAddress = { ...w.appAddress, [terminal]: `${w.localMachine}/${terminal}` };
+  return appDo(w, 'agent.inspect', { terminal: w.appAddress[terminal], lines: 0, screen: false }, { allowFail: true });
 }
+
+/** The address the App uses for a Core terminal id (what stop notices name: `herdr:<machine>/<terminal>`). */
+export const appTerminal = (w, terminal) => w.appAddress?.[terminal] ?? terminal;
 
 /** A message to an agent the way a user or a parent sends it: through the App, to the Pi's own socket. */
 export function sendMessage(w, terminal, message) {
   const seen = inspect(w, terminal);
   if (seen.error) return { ok: false, reason: `inspect: ${seen.error}` };
-  const reply = appDo(w, 'agent.send', { terminal, pid: seen.pid, session: seen.session, message }, { allowFail: true });
+  const reply = appDo(w, 'agent.send', { terminal: appTerminal(w, terminal), pid: seen.pid, session: seen.session, message }, { allowFail: true });
   return reply.error ? { ok: false, reason: reply.error } : { ok: true, reply };
 }
 
@@ -96,7 +108,7 @@ export async function stopReaches(w, provider, child, label, { timeoutMs = 60_00
   const since = Date.now();
   const sent = sendMessage(w, child.address, `PING-${label}-${child.name} please answer briefly`);
   if (!sent.ok) return { ok: false, reason: `message not delivered: ${sent.reason}` };
-  const pattern = new RegExp(`herdr:${child.address}\\b`);
+  const pattern = new RegExp(`herdr:(?:[\\w.-]+/)?${child.address}\\b`);
   const begin = Date.now();
   while (Date.now() - begin < timeoutMs) {
     const request = provider.requests.find(item => item.at > since && pattern.test(item.users?.at(-1) ?? '') && /stopped|exited/.test(item.users.at(-1)));
