@@ -53,7 +53,14 @@ export async function buildTree(w, profile, { timeoutMs = 240_000 } = {}) {
 /** Switches the pane of a terminal to GUI v2 (the user's own gesture) and waits for the broker and its labels. */
 export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
   const row = await snapshot(w, name);
-  appDo(w, 'pane.view', { terminal: appAddress(w, row.address), view: 'gui-v2' });
+  try {
+    appDo(w, 'pane.view', { terminal: appAddress(w, row.address), view: 'gui-v2' });
+  } catch (error) {
+    // Say why: what the App and the Core know about this Pi.
+    const seen = inspect(w, row.address);
+    const labels = row.labels ?? {};
+    throw new Error(`${error.message}; Pi identity ${JSON.stringify({ keep: row.keep, labels, app: Object.fromEntries(Object.entries(seen).filter(([key]) => !/timeline|screen/.test(key))) }).slice(0, 1800)}`);
+  }
   const begin = Date.now();
   while (Date.now() - begin < timeoutMs) {
     const now = await snapshot(w, row.address, name);
