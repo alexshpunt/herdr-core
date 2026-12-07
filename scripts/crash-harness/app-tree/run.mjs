@@ -218,8 +218,8 @@ async function runCase(kind, o) {
     const expected = Object.fromEntries(names.map(name => [name, before[name].kind === 'gui-v2-runtime' ? 'gui-v2-same-session' : 'pi-same-session']));
     result.expected = expected;
     result.before = before;
-    const world = app(w, ['ls']);
-    result.placementBefore = placement(world);
+    result.worldBefore = app(w, ['ls'], { allowFail: true });
+    result.placementBefore = placement(w);
     result.inspectBefore = Object.fromEntries(names.map(name => [name, inspect(w, before[name].address)]));
     log(id, `before: ${names.map(n => `${n}=${before[n].kind}${before[n].recover?.length ? '+recover' : ''}`).join(' ')}`);
 
@@ -260,7 +260,8 @@ async function runCase(kind, o) {
 
     // The App sees the same tree in the same places, and each agent is the same one.
     await sleep(2000);
-    result.placementAfter = placement(app(w, ['ls'], { allowFail: true }));
+    result.worldAfter = app(w, ['ls'], { allowFail: true });
+    result.placementAfter = placement(w);
     result.inspectAfter = Object.fromEntries(names.map(name => [name, inspect(w, before[name].address)]));
     result.sameNames = Object.fromEntries(names.map(name => [name, result.after[name].recordName === before[name].recordName]));
 

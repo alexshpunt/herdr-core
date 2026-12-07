@@ -52,9 +52,7 @@ export async function buildTree(w, profile, { timeoutMs = 240_000 } = {}) {
 /** Switches the pane of a terminal to GUI v2 (the user's own gesture) and waits for the broker and its labels. */
 export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
   const row = await snapshot(w, name);
-  const world = app(w, ['ls']);
-  const pane = placement(world)[row.address]?.pane;
-  appDo(w, 'pane.view', { pane, terminal: row.address, view: 'gui-v2' });
+  appDo(w, 'pane.view', { terminal: appAddress(w, row.address), view: 'gui-v2' });
   const begin = Date.now();
   while (Date.now() - begin < timeoutMs) {
     const now = await snapshot(w, row.address, name);
@@ -65,38 +63,33 @@ export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
   throw new Error(`${name} did not reach GUI v2 within ${timeoutMs / 1000}s`);
 }
 
-/** Where each terminal sits in the App: space, tab and pane, by terminal address. */
-export function placement(world) {
+/** The exact App address (`<machine>/<terminal>`) of a Core terminal id. */
+export function appAddress(w, terminal) {
+  if (terminal.includes('/')) return terminal;
+  w.localMachine ??= appDo(w, 'machine.list', {}, { allowFail: true })?.local?.name;
+  return w.localMachine ? `${w.localMachine}/${terminal}` : terminal;
+}
+
+/** Where each agent sits in the App: space id, tab id and the tab's name, by Core terminal id (from `agent.list`). */
+export function placement(w) {
   const found = {};
-  for (const space of world.spaces ?? []) {
-    for (const tab of space.tabs ?? []) {
-      for (const terminal of tab.terminals ?? []) {
-        found[terminal.terminal] = { space: space.name, spaceId: space.id, tab: tab.name, tabId: tab.id, pane: terminal.pane };
-      }
-    }
+  const listed = appDo(w, 'agent.list', {}, { allowFail: true });
+  for (const agent of listed.agents ?? []) {
+    found[String(agent.terminal).split('/').at(-1)] = { space: agent.space, tab: agent.tab, name: agent.name, state: agent.state, status: agent.status };
   }
   return found;
 }
 
 /** The App's view of an agent (pid and session of the Pi it talks to). */
 export function inspect(w, terminal) {
-  const plain = appDo(w, 'agent.inspect', { terminal, lines: 0, screen: false }, { allowFail: true });
-  if (!plain.error || terminal.includes('/')) return plain;
-  // An exact App address is `<machine>/<terminal>`.
-  w.localMachine ??= appDo(w, 'machine.list', {}, { allowFail: true })?.local?.name;
-  if (!w.localMachine) return plain;
-  w.appAddress = { ...w.appAddress, [terminal]: `${w.localMachine}/${terminal}` };
-  return appDo(w, 'agent.inspect', { terminal: w.appAddress[terminal], lines: 0, screen: false }, { allowFail: true });
+  return appDo(w, 'agent.inspect', { terminal: appAddress(w, terminal), lines: 0, screen: false }, { allowFail: true });
 }
-
-/** The address the App uses for a Core terminal id (what stop notices name: `herdr:<machine>/<terminal>`). */
-export const appTerminal = (w, terminal) => w.appAddress?.[terminal] ?? terminal;
 
 /** A message to an agent the way a user or a parent sends it: through the App, to the Pi's own socket. */
 export function sendMessage(w, terminal, message) {
   const seen = inspect(w, terminal);
   if (seen.error) return { ok: false, reason: `inspect: ${seen.error}` };
-  const reply = appDo(w, 'agent.send', { terminal: appTerminal(w, terminal), pid: seen.pid, session: seen.session, message }, { allowFail: true });
+  const reply = appDo(w, 'agent.send', { terminal: appAddress(w, terminal), pid: seen.pid, session: seen.session, message }, { allowFail: true });
   return reply.error ? { ok: false, reason: reply.error } : { ok: true, reply };
 }
 
