@@ -85,7 +85,7 @@ export async function snapshot(w, ref, name = ref) {
     // The session a Pi runs on: its own --session, else the one its recovery command names (a fresh launch has none yet).
     session: gui ? gui.session : option(piArgv, '--session') ?? (kind === 'pi' || kind === 'pi-in-shell' ? option(t.recover ?? [], '--session') : undefined), gui, cwd: (t.pid && cwdOf(t.pid)) ?? t.cwd, recordCwd: t.cwd,
     status: t.status?.state ?? null, turn: t.turn, restartable: t.restartable, parent: t.parent, keep: t.keep,
-    recover: t.recover ?? null, recoverSession: gui ? gui.planSession : option(t.recover ?? [], '--session'),
+    recover: t.recover ?? null, recovery: t.recovery ?? null, recoverSession: gui ? gui.planSession : option(t.recover ?? [], '--session'),
     labels: t.labels ?? {}, wakeError: t.wake_error ?? null, exitCode: t.exit_code ?? null,
   };
 }

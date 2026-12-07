@@ -42,7 +42,10 @@ export function startFakeProvider({ port = 0, log } = {}) {
       const call = last?.role === 'tool' ? undefined : /@@CALL:([A-Za-z0-9_-]+)@@/.exec(text)?.[1];
       const calls = call ? JSON.parse(Buffer.from(call, 'base64url').toString('utf8')) : [];
       const entry = { at: Date.now(), model: body.model, stream: body.stream === true, messages: messages.length, user: text.slice(0, 2000),
-        lastRole: last?.role, calls: calls.map(item => item.name), authorized: Boolean(req.headers.authorization) };
+        lastRole: last?.role, calls: calls.map(item => item.name), authorized: Boolean(req.headers.authorization),
+        // Every user message of the conversation (cut): a continued turn is found by the message it started from.
+        users: messages.filter(message => message.role === 'user').map(message => (typeof message.content === 'string' ? message.content
+          : Array.isArray(message.content) ? message.content.map(part => part?.text ?? '').join('') : '').slice(0, 200)) };
       requests.push(entry);
       if (log) appendFileSync(log, JSON.stringify(entry) + '\n');
       const slow = /SLOW:(\d+)/.exec(text);

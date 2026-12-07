@@ -21,6 +21,14 @@ export function markdownReport(results, options) {
       lines.push(`| ${name} | ${r.arming[name].asGui ? 'GUI v2' : 'TUI'} | ${cell(b.kind)} ${base(b.session)} | ${cell(a.kind)} ${base(a.session)} | **${a.verdict}** | ${a.session === b.session ? 'yes' : 'no'} | ${a.cwd === b.cwd ? 'yes' : 'no'} | ${sameLabels ? 'yes' : 'no'} | ${a.recordName === b.recordName ? 'kept' : 'lost'} | ${a.parent === b.parent ? 'same' : cell(a.parent)} | ${a.recover?.length ? 'yes' : 'no'} | ${notice} | ${exit} |`);
     }
     lines.push('');
+    const mid = Object.entries(r.midTurn ?? {});
+    if (mid.length) {
+      lines.push('Interrupted turns (the Pi was in the middle of a turn when the fault came): ' + mid.map(([name, m]) => `**${name}** ${m.ok ? (m.continued ? `continued (${m.continuedRequests} request(s) after the fault), status ${m.finalStatus}` : 'NOT continued') : `not started (${m.reason})`}`).join('; '), '');
+    }
+    if (r.stagger) {
+      lines.push(`Relaunch order (last attempt of each terminal): ${r.stagger.order.join(' → ') || '-'}; gaps ${r.stagger.gapsMs.join(', ') || '-'} ms; parents first: ${r.stagger.parentsFirst ? 'yes' : 'NO'}${r.stagger.complete ? '' : ' (not judged: several passes or a missing attempt)'}.`, '');
+    }
+    lines.push(r.failures?.length ? `**Result: FAIL** — ${r.failures.join('; ')}` : '**Result: PASS**', '');
     const gui = Object.entries(r.after).filter(([name]) => r.before[name].kind === 'gui-v2-runtime');
     if (gui.length) {
       lines.push('GUI v2 terminals (expected: ' + [...new Set(gui.map(([name]) => r.expected[name]))].join(', ') + '):', '');
