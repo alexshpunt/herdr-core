@@ -58,6 +58,8 @@ jobs:
         include:
           # windows-2022 (VS2022): the VS2026 image's MSVC 14.52 STL rejects zig 0.16's clang.
           - { name: windows-x86_64, target: x86_64-pc-windows-msvc, runner: windows-2022 }
+          # Oldest supported Ubuntu x64 runner: keep the glibc baseline at 2.35.
+          - { name: linux-x86_64, target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     defaults:
@@ -85,6 +87,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p herdr-core
       - name: Pack Windows
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $bin = 'target/${{ matrix.target }}/release/herdr-core.exe'
@@ -101,8 +104,20 @@ jobs:
           tar -a -cf 'dist/herdr-core-${{ matrix.name }}.zip' -C stage herdr-core.exe conpty LICENSE THIRD-PARTY-NOTICES
           if ($LASTEXITCODE) { throw 'zip failed' }
       - name: Test Windows installer with an isolated core
+        if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/test-fork-install.ps1 -Source "$pwd/stage"
+      - name: Pack Linux
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          bin='target/${{ matrix.target }}/release/herdr-core'
+          expected=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/herdr-core/Cargo.toml)
+          actual=$("$bin" --version)
+          printf '%s\n' "$actual"
+          [[ -n "$expected" && "$actual" == "hc $expected" ]]
+          mkdir -p dist
+          sh scripts/package "$bin" 'dist/herdr-core-${{ matrix.name }}.tar.gz'
       - name: Checksum
         run: |
           set -euo pipefail
