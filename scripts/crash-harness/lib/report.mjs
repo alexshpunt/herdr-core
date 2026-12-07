@@ -1,4 +1,5 @@
 // The human-readable summary of a harness run: one table per case, one row per terminal.
+import { VOLATILE_LABELS } from './inspect.mjs';
 const cell = value => String(value ?? '-').replace(/\|/g, '/');
 const base = path => (path ? path.split('/').slice(-1)[0].replace(/\.jsonl$/, '').slice(-13) : '-');
 
@@ -14,13 +15,21 @@ export function markdownReport(results, options) {
       '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |');
     for (const [name, b] of Object.entries(r.before)) {
       const a = r.after[name];
-      const sameLabels = Object.entries(b.labels).every(([k, v]) => k === 'herdr.pi' || a.labels?.[k] === v);
+      const sameLabels = Object.entries(b.labels).every(([k, v]) => VOLATILE_LABELS.has(k) || a.labels?.[k] === v);
       const notice = r.noticesAfter[name]?.ok ? 'yes' : r.noticesAfter[name] ? 'no' : '-';
       const exit = r.exitNotices?.[name] ? (r.exitNotices[name].ok ? 'yes' : 'no') : '-';
       lines.push(`| ${name} | ${r.arming[name].asGui ? 'GUI v2' : 'TUI'} | ${cell(b.kind)} ${base(b.session)} | ${cell(a.kind)} ${base(a.session)} | **${a.verdict}** | ${a.session === b.session ? 'yes' : 'no'} | ${a.cwd === b.cwd ? 'yes' : 'no'} | ${sameLabels ? 'yes' : 'no'} | ${a.recordName === b.recordName ? 'kept' : 'lost'} | ${a.parent === b.parent ? 'same' : cell(a.parent)} | ${a.recover?.length ? 'yes' : 'no'} | ${notice} | ${exit} |`);
     }
     lines.push('');
-    const lost = Object.entries(r.after).filter(([, a]) => a.verdict !== 'pi-same-session');
+    const gui = Object.entries(r.after).filter(([name]) => r.before[name].kind === 'gui-v2-runtime');
+    if (gui.length) {
+      lines.push('GUI v2 terminals (expected: ' + [...new Set(gui.map(([name]) => r.expected[name]))].join(', ') + '):', '');
+      for (const [name, a] of gui) {
+        lines.push(`- **${name}** → ${a.verdict}; view \`${a.labels?.['herdr.view'] ?? '-'}\`, Pi RPC child ${a.gui?.rpcPid ?? 'none'}; restored launch settings: ${a.gui?.restored?.join(', ') || (a.labels?.['herdr.rpc.error'] ? `none (notice: ${a.labels['herdr.rpc.error'].slice(0, 120)})` : 'none')}`);
+      }
+      lines.push('');
+    }
+    const lost = Object.entries(r.after).filter(([name, a]) => a.verdict !== (r.expected?.[name] ?? 'pi-same-session'));
     if (lost.length) {
       lines.push('Lost terminals, last screen lines and how each got there:', '');
       for (const [name, a] of lost) {

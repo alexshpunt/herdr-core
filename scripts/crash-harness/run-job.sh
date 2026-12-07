@@ -11,6 +11,8 @@ exec node "$here/harness.mjs" \
   --core "${HARNESS_CORE:-$base/src/target/debug/herdr-core}" \
   --pi-cli "${HARNESS_PI_CLI:-$base/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js}" \
   --integration "${HARNESS_INTEGRATION:-$base/integration/herdr-orchestration}" \
+  ${HARNESS_STEREO:+--stereo "$HARNESS_STEREO"} \
+  ${HARNESS_PASTE:+--paste "$HARNESS_PASTE"} \
   --work "${HARNESS_WORK:-/var/tmp/ch2247}" \
   --out "${HARNESS_OUT:-$base/results}/$name" \
   "$@"

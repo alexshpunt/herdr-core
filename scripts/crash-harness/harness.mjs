@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Crash harness (LPT-2247): kept Pi terminals in an isolated Core, four ways to lose them, and a report of
 // what runs afterwards. See README.md. No real model is ever called: Pi talks to ./fake-openai.mjs.
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { startFakeProvider } from './fake-openai.mjs';
@@ -12,7 +12,8 @@ import { prepareGui } from './lib/gui-v2.mjs';
 import { markdownReport } from './lib/report.mjs';
 
 const CASES = ['core-kill', 'holder-kill', 'reboot', 'storm'];
-const EXTRA = ['storm-core', 'reboot-twice'];
+// `gui-start-failure` needs --stereo: the GUI v2 terminals lose their recovery plans, then the holder dies. They must come back as Pi TUI.
+const EXTRA = ['storm-core', 'reboot-twice', 'gui-start-failure'];
 
 function parse(argv) {
   const o = { cases: CASES, work: '/var/tmp/crash-harness', stormRestarts: 5, stormUptime: 8, settle: 60, launch: 'api', startDelay: 0, out: undefined,
@@ -25,6 +26,7 @@ function parse(argv) {
       case '--pi-cli': o.piCli = resolve(value()); break;
       case '--integration': o.integration = resolve(value()); break;
       case '--stereo': o.stereo = resolve(value()); break;
+      case '--paste': o.paste = resolve(value()); break;
       case '--work': o.work = resolve(value()); break;
       case '--out': o.out = resolve(value()); break;
       case '--cases': { const v = value(); o.cases = v === 'all' ? [...CASES, ...EXTRA] : v.split(','); break; }
@@ -89,9 +91,9 @@ async function settle(w, names, before, seconds) {
       }
     }
     last = now;
-    if (names.every(name => now[name].v === 'pi-same-session' && now[name].s.recover?.length && now[name].s.status)) break;
-    // Nothing moves any more and every terminal is a Pi or a shell: this is the end state.
-    const final = names.every(name => now[name].v === 'pi-same-session' || now[name].v === 'bash');
+    if (names.every(name => now[name].v === w.expected[name] && now[name].s.recover?.length && now[name].s.status)) break;
+    // Nothing moves any more and every terminal is what it expected to be, or a shell: this is the end state.
+    const final = names.every(name => now[name].v === w.expected[name] || now[name].v === 'bash');
     if (final && Date.now() - lastChange > 15_000) break;
     await sleep(1000);
   }
@@ -111,7 +113,16 @@ async function fault(w, kind, o, id) {
       await startCore(w);
       break;
     }
-    case 'holder-kill': {
+    case 'gui-start-failure': case 'holder-kill': {
+      if (kind === 'gui-start-failure') {
+        // The GUI v2 start fails at the next recovery: exe2's plan has a version the runtime does not know, mgrb's plan is gone.
+        // Each must come back as Pi (TUI) on its own session and folder, never as a shell.
+        for (const [name, how] of [['exe2', 'version'], ['mgrb', 'missing']]) {
+          const step = o.gui.breakStart(w.before[name], how);
+          if (step.action === 'delete') rmSync(step.file); else writeFileSync(step.file, step.content, { mode: 0o600 });
+          note(`${name}: GUI v2 start broken (plan ${how})`);
+        }
+      }
       const { core, holder } = infrastructure(w);
       note(`SIGKILL core ${core.join(',')} and holder ${holder.join(',')}`);
       // The programs lose their terminal with the holder. Survivors would start a core on their own (any `hc` call
@@ -171,7 +182,7 @@ async function runCase(kind, o) {
   const dir = join(o.work, id.slice(0, 14));
   mkdirSync(o.out, { recursive: true });
   const provider = await startFakeProvider({ log: join(o.out, `${id}.provider.jsonl`) });
-  const w = createSandbox({ root: dir, id, coreBinary: o.core, piCli: o.piCli, integration: o.integration, providerPort: provider.port,
+  const w = createSandbox({ root: dir, id, coreBinary: o.core, piCli: o.piCli, integration: o.integration, paste: o.stereo ? o.paste : undefined, providerPort: provider.port,
     startDelayMs: o.startDelay * 1000, restoreScreen: o.restoreScreen });
   w.session = `c${id}`.slice(0, 24);
   w.launch = o.launch;
@@ -184,6 +195,8 @@ async function runCase(kind, o) {
     if (!result.isolation.ok) throw new Error(`isolation check failed: ${result.isolation.problems.join('; ')}`);
     result.coreVersion = (await hc(w, ['server', 'status', '--json'], { allowFail: true })).version;
     const gui = o.noGui ? undefined : await prepareGui(w, o);
+    if (kind === 'gui-start-failure' && !gui) throw new Error('gui-start-failure needs --stereo and --paste (a GUI v2 pane to break)');
+    o.gui = gui;
     result.guiV2 = gui ? { real: true, stereo: o.stereo } : { real: false, note: o.noGui ? '--no-gui' : 'no --stereo: GUI v2 terminals run as TUI' };
     const names = LAYOUT.map(spec => spec.name);
     const started = await launchFleet(w, LAYOUT, { guiLauncher: gui?.launcher });
@@ -192,7 +205,8 @@ async function runCase(kind, o) {
     for (const spec of LAYOUT) {
       const armed = await awaitArmed(w, spec.name, { since: started[spec.name].at, session: false });
       if (armed.ms === null) log(id, `${spec.name}: not armed within 90 s (${armed.snapshot?.kind}/${armed.snapshot?.status})`);
-      await firstTurn(w, spec.name, `Hello from the harness to ${spec.name}`);
+      // A GUI v2 stand-in made its first turn itself, before it staged its pane; typing into its pane would reach no Pi.
+      if (!started[spec.name].asGui) await firstTurn(w, spec.name, `Hello from the harness to ${spec.name}`);
       const again = await awaitArmed(w, spec.name, { since: Date.now(), timeoutMs: 30_000 });
       result.arming[spec.name] = { firstArmedMs: armed.ms, armedAfterTurnMs: again.ms, asGui: started[spec.name].asGui };
       log(id, `${spec.name}: armed after ${armed.ms}ms, session ${again.snapshot?.recoverSession ? 'known' : 'unknown'}`);
@@ -201,11 +215,17 @@ async function runCase(kind, o) {
     const before = {};
     for (const name of names) before[name] = await snapshot(w, name);
     w.before = before;
+    // What each terminal must be after the fault: Pi on its session, a GUI v2 pane on its session, or, when the GUI v2
+    // start is broken on purpose, Pi (TUI) on the GUI v2 pane's session. Never a shell.
+    w.expected = Object.fromEntries(names.map(name => [name, before[name].kind === 'gui-v2-runtime'
+      ? (kind === 'gui-start-failure' ? 'pi-same-session' : 'gui-v2-same-session') : 'pi-same-session']));
+    result.expected = w.expected;
     result.before = before;
     // Baseline: the stop notices of children reach their parents before any fault.
     result.noticesBefore = {};
     for (const spec of LAYOUT.filter(s => s.parent)) {
-      result.noticesBefore[spec.name] = spec.mode === 'gui' && gui ? { ok: null, reason: 'GUI v2 stand-in is not a Pi yet' }
+      result.noticesBefore[spec.name] = gui && (spec.mode === 'gui' || LAYOUT.find(s => s.name === spec.parent).mode === 'gui')
+        ? { ok: null, reason: 'a GUI v2 pane is not a Pi terminal: messages and exit notes to or from it are not checked' }
         : await reportReaches(w, spec.parent, spec.name, 'before');
     }
     for (const name of names) before[name] = await snapshot(w, name);
@@ -224,12 +244,14 @@ async function runCase(kind, o) {
     const at = name => before[name].address;
     result.noticesAfter = {};
     for (const spec of LAYOUT.filter(s => s.parent)) {
-      const ok = ['pi-same-session'].includes(result.after[spec.name].verdict) && result.after[spec.parent].verdict === 'pi-same-session';
+      if (result.noticesBefore[spec.name].ok === null) { result.noticesAfter[spec.name] = result.noticesBefore[spec.name]; continue; }
+      const ok = result.after[spec.name].verdict === 'pi-same-session' && result.after[spec.parent].verdict === 'pi-same-session';
       result.noticesAfter[spec.name] = ok ? await reportReaches(w, at(spec.parent), at(spec.name), 'after') : { ok: false, reason: 'child or parent is not Pi on its session' };
     }
     // The destructive check last: a child ends and its parent must hear of it.
     result.exitNotices = {};
     for (const [child, parent] of [['exe1', 'mgra'], ['exe3', 'mgrb']]) {
+      if (result.noticesBefore[child].ok === null) { result.exitNotices[child] = { ok: null, reason: result.noticesBefore[child].reason }; continue; }
       result.exitNotices[child] = result.after[parent].verdict === 'pi-same-session' && result.after[child].verdict !== 'gone'
         ? await exitNoticeReaches(w, at(parent), at(child)) : { ok: false, reason: 'parent is not Pi on its session' };
     }
@@ -237,7 +259,7 @@ async function runCase(kind, o) {
     const holderLog = join(stateDir(w), 'holder.log');
     result.holderLog = existsSync(holderLog) ? readFileSync(holderLog, 'utf8').split('\n').filter(Boolean).slice(-20) : [];
     result.providerRequests = provider.requests.length;
-    result.lost = names.filter(name => result.after[name].verdict !== 'pi-same-session');
+    result.lost = names.filter(name => result.after[name].verdict !== w.expected[name]);
     log(id, `after (${watched.waited}s): ${names.map(n => `${n}=${result.after[n].verdict}`).join(' ')}`);
   } catch (error) {
     result.error = String(error.stack || error);

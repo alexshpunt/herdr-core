@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 
 /** Lays out the scratch tree under `root` (short: unix sockets live in `root/run`). */
-export function createSandbox({ root, id, coreBinary, piCli, integration, providerPort, workflow = true, startDelayMs = 0, restoreScreen = false }) {
+export function createSandbox({ root, id, coreBinary, piCli, integration, paste, providerPort, workflow = true, startDelayMs = 0, restoreScreen = false }) {
   const w = {
     id, root, home: join(root, 'home'), run: join(root, 'run'), bin: join(root, 'bin'), agent: join(root, 'agent'),
     projects: join(root, 'proj'), logs: join(root, 'logs'), session: `crash-${id}`.slice(0, 40),
@@ -33,6 +33,8 @@ export function createSandbox({ root, id, coreBinary, piCli, integration, provid
     quietStartup: true, packages: [] }, null, 2));
   writeFileSync(join(w.agent, 'herdr-features.json'), JSON.stringify({ version: 1, workflow, usage: false, usageSince: 0 }));
   if (integration) cpSync(integration, join(w.agent, 'extensions', 'herdr-orchestration'), { recursive: true, dereference: true });
+  // GUI v2 runs Pi in RPC mode and needs the Paste Composer's control command there.
+  if (paste) cpSync(paste, join(w.agent, 'extensions', 'pi-agent-paste'), { recursive: true, dereference: true, filter: source => !/(^|\/)(\.git|tests?|node_modules)(\/|$)/.test(source) });
   return w;
 }
 
