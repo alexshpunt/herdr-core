@@ -260,13 +260,16 @@ async function runCase(kind, o) {
     for (const [name, mid] of Object.entries(result.midTurn)) {
       if (!mid.ok) continue;
       // The continuation is a new request holding the marker, made after the fault; allow the rest of the window for it.
+      // A program that survived the fault (the Core died, the holder did not) was never interrupted: its turn simply runs on.
+      const survived = (await snapshot(w, before[name].address, name)).pid === before[name].pid;
       const until = result.faultEndedAt + o.settle * 1000;
-      while (!continuedSince(provider, mid.marker, result.faultAt) && Date.now() < until) await sleep(500);
+      while (!survived && !continuedSince(provider, mid.marker, result.faultAt) && Date.now() < until) await sleep(500);
       mid.continuedRequests = continuedSince(provider, mid.marker, result.faultAt);
-      mid.continued = mid.continuedRequests > 0;
+      mid.survived = survived;
+      mid.continued = survived || mid.continuedRequests > 0;
       const end = await snapshot(w, before[name].address, name);
       mid.finalStatus = end.status;
-      log(id, `${name}: turn ${mid.continued ? 'continued' : 'NOT continued'} (${mid.continuedRequests} request(s) after the fault), status ${end.status}`);
+      log(id, `${name}: turn ${survived ? 'was not interrupted (the program survived)' : mid.continued ? 'continued' : 'NOT continued'} (${mid.continuedRequests} request(s) after the fault), status ${end.status}`);
     }
     result.after = {};
     for (const name of names) {

@@ -23,10 +23,10 @@ export function markdownReport(results, options) {
     lines.push('');
     const mid = Object.entries(r.midTurn ?? {});
     if (mid.length) {
-      lines.push('Interrupted turns (the Pi was in the middle of a turn when the fault came): ' + mid.map(([name, m]) => `**${name}** ${m.ok ? (m.continued ? `continued (${m.continuedRequests} request(s) after the fault), status ${m.finalStatus}` : 'NOT continued') : `not started (${m.reason})`}`).join('; '), '');
+      lines.push('Interrupted turns (the Pi was in the middle of a turn when the fault came): ' + mid.map(([name, m]) => `**${name}** ${m.ok ? (m.survived ? `not interrupted (the program survived), status ${m.finalStatus}` : m.continued ? `continued (${m.continuedRequests} request(s) after the fault), status ${m.finalStatus}` : 'NOT continued') : `not started (${m.reason})`}`).join('; '), '');
     }
     if (r.stagger) {
-      lines.push(`Relaunch order (last attempt of each terminal): ${r.stagger.order.join(' → ') || '-'}; gaps ${r.stagger.gapsMs.join(', ') || '-'} ms; parents first: ${r.stagger.parentsFirst ? 'yes' : 'NO'}${r.stagger.complete ? '' : ' (not judged: several passes or a missing attempt)'}.`, '');
+      lines.push(`Relaunch order (last attempt of each terminal): ${r.stagger.order.join(' → ') || '-'}; gaps ${r.stagger.gapsMs.join(', ') || '-'} ms; parents first: ${r.stagger.complete ? (r.stagger.parentsFirst ? 'yes' : 'NO') : 'not judged (several passes or no attempt: the last attempt of a terminal that was retried is later than its pass)'}.`, '');
     }
     lines.push(r.failures?.length ? `**Result: FAIL** — ${r.failures.join('; ')}` : '**Result: PASS**', '');
     const gui = Object.entries(r.after).filter(([name]) => r.before[name].kind === 'gui-v2-runtime');
