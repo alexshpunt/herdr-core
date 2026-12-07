@@ -81,9 +81,29 @@ session file, GUI v2 labels), the rest `pi-same-session`. In `gui-start-failure`
 
 Run it with the optional `HARNESS_STEREO` and `HARNESS_PASTE` variables of `run-job.sh`.
 
+## What else a case checks (LPT-2251)
+
+- **Interrupted turns.** Before the fault `exe1` and `exe3` are put in the middle of a turn: the fake provider holds the answer to
+  a `SLOWONCE:<ms>:<key>` message. After a recovery the Pi must continue the turn on its own, which shows as a new request holding
+  the message. A program that survived the fault (`core-kill`) was never interrupted and passes. `--mid-turn a,b` picks the
+  terminals, `--mid-turn none` turns it off. Only Pi TUI terminals can be typed into; the GUI v2 stand-in cannot.
+- **Relaunch order.** From each terminal's `recovery.last_attempt_ms` the report lists the order and the gaps. In the single-pass cases
+  (`core-kill`, `holder-kill`, `reboot`) parents must come before children with at least 600 ms between launches (the Core's
+  `recovery_stagger_ms` is 750). A storm relaunches in several passes and is not judged.
+- **No bare shell, ever.** A terminal that is a shell at any observation after the fault fails the case, even if it later becomes Pi.
+- The exit code is non-zero when any case has a failure; `--expect-failures` inverts it.
+
+The fake provider also scripts tool calls (`@@CALL:<base64url JSON>@@`), which the App tree test uses.
+
+## The App tree test
+
+`app-tree/` runs the same tree in the real Herdr App on Windows, with the Herdr Pi integration the App installs, pi-agent-herdr and
+the real GUI v2 switch, so that stop notices and messages to GUI v2 panes are covered too. See `app-tree/README.md`.
+
 ## Limits
 
 - GUI v2 terminals run as Pi TUI unless `--stereo` and `--paste` are given (see "GUI v2 stand-in"); the report states
-  which it was. The stand-in has no App: no mode switch, no input fence, no messages through the pane.
+  which it was. The stand-in has no App: no mode switch, no input fence, no messages through the pane (the App tree test
+  covers those).
 - The Core and Pi run as the invoking user. A root Core (OSC 7577 resume disabled) is not modelled.
 - `--pi-cli` is Pi 1.8.0 installed from npm; the extension is a copy of the installed `herdr-orchestration`.
