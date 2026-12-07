@@ -244,7 +244,13 @@ async function runCase(kind, o) {
     result.midTurn = {};
     for (const name of o.midTurn) {
       // The message goes through the App, as a user's or a parent's does; it reaches a GUI v2 pane too.
-      result.midTurn[name] = await startMidTurn({ ...w, hcCall: hc, id: w.id }, name, provider, 120_000, text => sendMessage(w, before[name].address, text));
+      // The App can be slow on a loaded machine (an inspect call that takes 30 s): a message that never got through is a setup
+      // problem, not a recovery failure, so the turn is started once more before the case counts it.
+      for (const attempt of ['', '-retry']) {
+        result.midTurn[name] = await startMidTurn({ ...w, hcCall: hc, id: w.id }, name, provider, 120_000, text => sendMessage(w, before[name].address, text), attempt);
+        if (result.midTurn[name].ok) break;
+        log(id, `${name}: the turn did not start${attempt ? ' again' : ''} (${result.midTurn[name].reason})`);
+      }
       log(id, `${name}: mid-turn ${result.midTurn[name].ok ? 'running' : `NOT running (${result.midTurn[name].reason})`}`);
     }
     result.faultAt = Date.now();

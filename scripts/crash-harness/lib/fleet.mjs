@@ -83,8 +83,8 @@ export async function firstTurn(w, name, text) {
  * Puts a terminal in the middle of a turn: the fake provider holds the answer to a `SLOWONCE` message for `ms`, the first time
  * it sees the marker. Resolves with the marker once the terminal works; the fault must come while it still does.
  */
-export async function startMidTurn(w, name, provider, ms = 120_000, send = text => hc(w, ['send', name, text], { allowFail: true })) {
-  const marker = `mid-${w.id}-${name}`;
+export async function startMidTurn(w, name, provider, ms = 120_000, send = text => hc(w, ['send', name, text], { allowFail: true }), suffix = '') {
+  const marker = `mid-${w.id}-${name}${suffix}`;
   const known = provider.requests.length;
   await send(`SLOWONCE:${ms}:${marker} please keep working on this`);
   for (let i = 0; i < 60; i++) {
