@@ -10,7 +10,7 @@ import { LAYOUT, continuedSince, screenTail, startMidTurn } from '../lib/fleet.m
 import { snapshot, verdict } from '../lib/inspect.mjs';
 import {
   app, appDo, closeApp, coreLog, createRuntime, hc, infrastructure, installStereoMod, killApp, killAll, marked, powerOffWsl, sleep, startApp,
-  writeAppProfile, writeBoot, cleanEnvironment, screenshot,
+  writeAppProfile, writeBoot, cleanEnvironment, screenshot, closePrivateDesktop,
 } from './lib/stand.mjs';
 import { buildTree, inspect, placement, prepareProfile, stopReaches, switchToGuiV2 } from './lib/tree.mjs';
 import { markdownReport } from './lib/report.mjs';
@@ -29,6 +29,9 @@ function parse(argv) {
       case '--win-work': o.winWork = resolve(value()); break;
       case '--app-exe': o.appExe = resolve(value()); break;
       case '--distro': o.distro = value(); break;
+      // Default: the App runs on a private Win32 desktop and needs no desktop lock. With this flag it opens on the visible desktop,
+      // which needs the exclusive ZinPC desktop lock around the run.
+      case '--visible-desktop': o.visible = true; break;
       case '--out': o.out = resolve(value()); break;
       case '--cases': { const v = value(); o.cases = v === 'all' ? [...CASES, ...EXTRA] : v.split(','); break; }
       case '--storm-restarts': o.stormRestarts = Number(value()); break;
@@ -306,6 +309,7 @@ async function runCase(kind, o) {
   } finally {
     try { result.appLog = existsSync(join(w.logs, 'app.log')) ? readFileSync(join(w.logs, 'app.log'), 'utf8').split('\n').slice(-40) : []; } catch { /* no log */ }
     try { await closeApp(w); } catch { killApp(w); }
+    await closePrivateDesktop(w);
     await powerOffWsl(w, { wipeRuntime: false });
     await provider.close();
     result.finishedAt = new Date().toISOString();

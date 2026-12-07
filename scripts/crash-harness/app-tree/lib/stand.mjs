@@ -8,9 +8,10 @@
 //   Windows:  <winWork>/<id>/p        HERDR_APP_HOME of the App; `wsl` and `core` in its settings.json point the App
 //                                     at the wrapper, so it talks to this Core only
 import { execFile, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 
 const run = promisify(execFile);
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -33,12 +34,13 @@ export function createRuntime(id, o, { providerPort }) {
     sock: join(rt, 'run', 'core.sock'), hc: join(rt, 'bin', 'hc'), providerPort,
     piBin: join(o.stand, 'pi-dist', 'node_modules', '.bin'), coreBinary: join(o.stand, 'bin', 'herdr-core'),
     appHome: join(o.winWork, id, 'p'), localData: join(o.winWork, id, 'local'),
+    roaming: join(o.winWork, id, 'roaming'), userProfile: join(o.winWork, id, 'user'),
   };
   w.agent = join(w.home, '.pi', 'agent');
   if (`${w.run}/core.sock`.length > 100 || join(w.appHome, 'herdr-app.sock').length > 90) throw new Error(`paths too long for unix sockets: use a shorter --work/--win-work or case id (${w.run}, ${w.appHome})`);
   rmSync(rt, { recursive: true, force: true });
   rmSync(join(o.winWork, id), { recursive: true, force: true });
-  for (const dir of [w.home, w.bin, w.run, w.state, w.proj, w.logs, w.agent, join(w.config, 'herdr-core'), w.appHome, w.localData]) mkdirSync(dir, { recursive: true });
+  for (const dir of [w.home, w.bin, w.run, w.state, w.proj, w.logs, w.agent, join(w.config, 'herdr-core'), w.appHome, w.localData, w.roaming, w.userProfile]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(w.config, 'herdr-core', 'config.toml'), 'draft_wait = 5\n');
   writeBoot(w);
   writeWrapper(w);
@@ -187,9 +189,76 @@ export function app(w, args, { timeout = 30_000, allowFail = false } = {}) {
 }
 export const appDo = (w, action, params = {}, opts) => app(w, ['do', action, JSON.stringify(params)], opts);
 
-/** Starts the App (a window on the Windows desktop) and waits until its control socket answers. */
+const HERE = dirname(fileURLToPath(import.meta.url));
+const PD_FILES = ['PrivateDesktop.cs', 'schedule.ps1', 'launch.vbs', 'runner.ps1', 'worker.ps1'];
+const POWERSHELL = `${WINDOWS}/WindowsPowerShell/v1.0/powershell.exe`;
+const powershell = (w, file, args) => spawnSync(POWERSHELL, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', winPath(file), ...args],
+  { env: cleanEnvironment(), encoding: 'utf8', timeout: 60_000, stdio: ['ignore', 'pipe', 'pipe'] });
+
+/**
+ * Opens the private Win32 desktop of this case (see private-desktop/): a scheduled task in the interactive session creates a desktop
+ * without switching to it and runs a worker there, which starts the App when asked. The desktop lock is not needed.
+ */
+export async function openPrivateDesktop(w) {
+  const id = `lpt-2251-${w.id}`;
+  const dir = join(w.o.winWork, w.id, 'pd');
+  mkdirSync(dir, { recursive: true });
+  for (const file of PD_FILES) copyFileSync(join(HERE, '..', 'private-desktop', file), join(dir, file));
+  w.pd = { id, dir, box: join(dir, `box-${id}`), requests: 0 };
+  const started = powershell(w, join(dir, 'schedule.ps1'), ['-Id', id, '-Operation', 'start']);
+  if (started.status !== 0) throw new Error(`private desktop task did not start: ${`${started.stdout}${started.stderr}`.trim().slice(0, 500)}`);
+  for (let i = 0; i < 160; i++) {
+    if (existsSync(join(w.pd.box, 'ready.json'))) return JSON.parse(readFileSync(join(w.pd.box, 'ready.json'), 'utf8'));
+    const result = join(dir, `${id}.result.json`);
+    if (existsSync(result)) throw new Error(`private desktop worker ended: ${readFileSync(result, 'utf8').slice(0, 800)}`);
+    await sleep(250);
+  }
+  throw new Error('the private desktop worker did not report ready within 40 s');
+}
+
+/** Ends the worker (and with it the App), removes the task. Never throws. */
+export async function closePrivateDesktop(w) {
+  if (!w.pd) return;
+  try { writeFileSync(join(w.pd.box, 'stop'), 'stop'); } catch { /* no box */ }
+  await sleep(1500);
+  powershell(w, join(w.pd.dir, 'schedule.ps1'), ['-Id', w.pd.id, '-Operation', 'stop']);
+  w.pd = undefined;
+}
+
+/** Asks the worker on the private desktop to start the App with this case's own profile; resolves with the App's pid. */
+async function startAppOnPrivateDesktop(w) {
+  const number = String(++w.pd.requests).padStart(3, '0');
+  const env = { HERDR_APP_HOME: winPath(w.appHome), LOCALAPPDATA: winPath(w.localData), APPDATA: winPath(w.roaming), USERPROFILE: winPath(w.userProfile),
+    HC_SESSION: w.session, HERDR_RELEASES_URL: 'http://127.0.0.1:9', WSLENV: 'HERDR_APP_HOME/w:LOCALAPPDATA/w:HC_SESSION/w:HERDR_RELEASES_URL/w' };
+  const request = join(w.pd.box, `req-${number}.json`);
+  writeFileSync(`${request}.tmp`, JSON.stringify({ image: winPath(w.o.appExe), cwd: winPath(w.appHome), env }));
+  renameSync(`${request}.tmp`, request);
+  const answer = join(w.pd.box, `resp-${number}.json`);
+  for (let i = 0; i < 120; i++) {
+    if (existsSync(answer)) {
+      const value = JSON.parse(readFileSync(answer, 'utf8').replace(/^\uFEFF/, ''));
+      if (!value.ok) throw new Error(`the worker could not start the App: ${String(value.error).slice(0, 600)}`);
+      return value.pid;
+    }
+    await sleep(250);
+  }
+  throw new Error('the worker did not answer the App start request within 30 s');
+}
+
+/** Starts the App and waits until its control socket answers. On the private desktop unless `w.o.visible` (then on the visible one). */
 export async function startApp(w, { timeoutMs = 60_000 } = {}) {
   const log = join(w.logs, 'app.log');
+  if (!w.o.visible) {
+    if (!w.pd) await openPrivateDesktop(w);
+    w.launchedPid = await startAppOnPrivateDesktop(w);
+    const begin = Date.now();
+    while (Date.now() - begin < timeoutMs) {
+      const status = app(w, ['status'], { allowFail: true, timeout: 10_000 });
+      if (status && !status.error && status.pid) { w.appPid = status.pid; return status; }
+      await sleep(500);
+    }
+    throw new Error(`the App did not answer within ${timeoutMs / 1000}s on the private desktop ${w.pd.id}`);
+  }
   const out = (await import('node:fs')).openSync(log, 'a');
   const child = spawn(w.o.appExe, [], { env: appEnvironment(w), detached: true, stdio: ['ignore', out, out] });
   child.unref();
