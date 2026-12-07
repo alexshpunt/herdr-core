@@ -161,6 +161,11 @@ lives here, and both sides test against it. LPT-2250 confirms it against `rpc-pa
   `TERM`.
 - **Never credentials.** Any name that looks like one (`*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`) is never stored,
   even if a future profile variable matches the rest of the list.
+- **Deny-list (per-process and secret values, which the new process regenerates itself):** `PI_HERDR_RPC_OWNER`,
+  `PI_HERDR_PANE_FENCE`, `PI_HERDR_PANE_VIEW`, `PI_HERDR_PANE_ERROR`, `PI_HERDR_PANE_RECOVERY`,
+  `HERDR_PLANNOTATOR_SOCKET`, `HERDR_PLANNOTATOR_TOKEN`, `HERDR_PLANNOTATOR_SESSION_ID`, and any API key or token.
+  The deny-list wins over the `HERDR_*` and `PI_HERDR_*` patterns. LPT-2249 checks the record against it in a test, and
+  fixes the exact allow-list from the App's real launch path.
 
 ### 2.1 LPT-2248: the Core's durable recovery record
 
@@ -190,6 +195,10 @@ keep as they are (the harness shows they survive today).
 array and treats it as `command` only (folder and env stay as they are). `terminal.get` still returns `recover`
 (equal to `recovery.command`) and `restartable`. Unlike the old field, `recover` no longer disappears after a
 relaunch.
+
+**Feature gate.** A Core that has the new record advertises the hello feature `recovery_record`. Clients gate on it and
+fall back to the old `recover` argv when it is absent. The App gates on this feature (and `hello.methods`), not on a
+version number.
 
 **What `env` may hold.** Only the allow-listed launch variables of 2.0. Never credentials, API keys or tokens: the record is stored in `terminals.json`, shown by
 `terminal.get` and carried by events. The Core does not filter by value, so the senders (2.2, 2.3) own the allow-list,
@@ -260,9 +269,22 @@ on every `agent_end`.
 - `mode`: `--herdr-workflow-recovery` makes the recovered Pi report `startup: recovered` and reopen the session.
   **User decision (2026-12-07):** an agent that was in the middle of a turn continues that turn on its own; an idle
   agent just reopens and waits. The Core's parents-first 750 ms spacing staggers the continuations, and a continuing Pi
-  retries provider errors such as "Overloaded" with backoff instead of giving up. Pi must record that a turn was running
-  (so a continue is possible after a restart), and a turn that was not running is never started.
-- Labels it keeps: `herdr.space`, `herdr.tab`, `herdr.project`, `herdr.pi` (refreshed by the new process) and `name`.
+  retries provider errors such as "Overloaded" with backoff instead of giving up. A turn that was not running is never started.
+  The interrupted turn is detected from the session file at resume (the last user or tool message has no final
+  assistant message). The record does not change per turn: no revision bump on `agent_start` or `agent_end`. A resumed
+  turn retries provider errors with Pi's own backoff, on top of the Core's stagger.
+- Labels it keeps: `herdr.space`, `herdr.tab`, `herdr.project`, `herdr.pi` (refreshed by the new process).
+- `name`: the App sends `name` in `terminal.run` for every agent and helper it starts, not only `herdr.helper-name`.
+- Role prompt (LPT-2161): the App stages a private prompt snapshot per launch. The record must point at a snapshot that
+  outlives the process, or the integration re-stages it on recovery, so a recovered Pi keeps its role prompt.
+- WSL wrapper shells (LPT-2131): when Pi runs inside an interactive Bash wrapper, the record's command is the Pi
+  command, not the wrapper. A deliberate `/quit` clears the record and the wrapper shell keeps running. LPT-2249 covers
+  this with Restart, Wake and Teleport.
+- No double relaunch: only the Core relaunches. The App's own pane recovery and GUI v2 reopen only re-attach and re-arm
+  through `terminal.keep`; they never start a second Pi for the same terminal. LPT-2249 and LPT-2250 test it together.
+- A `failed` recovery gives the App one Error history entry per failure episode, carrying `error.kind` and `message`,
+  entered when the state becomes `failed`, not repeated per attempt, closed on `recovery.stable` or `recovery.cleared`
+  (LPT-2269). During `backoff` the row shows "recovering, retry in N s", not an error.
 
 **What it must not do.** Pi clears the record only when the user quits it on purpose, never on a shutdown during a loss
 (a signal, a terminal hang-up, a Core restart).
@@ -286,7 +308,8 @@ on every `agent_end`.
 ### 2.4 Open points for the managers
 
 1. Accepted: `stable_after` 30 s and `recovery_stagger_ms` 750 ms as defaults; both are config keys.
-2. Whether `failed` raises an App notification. The Core only exposes the state and the event.
+2. Decided: `failed` raises an App notice, one Error entry per episode (2.2, LPT-2269). The Core only exposes the state
+   and the event.
 3. The allow-list (2.0) is confirmed against the runtime code by LPT-2250 and against the App's launch by LPT-2249.
 4. Outside the epic: keep a `wsl.exe` client attached or raise `instanceIdleTimeout` so the VM does not power off (C1),
    and run the laptop Core as the user so OSC 7577 resume works (C4).
