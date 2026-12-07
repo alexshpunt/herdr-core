@@ -29,6 +29,7 @@ pub const FEATURES: &[&str] = &[
     "terminal_get_fields",
     "terminal_label_return_record",
     "terminal_input_fence",
+    "recovery_record",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -36,11 +37,14 @@ pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSI
 
 mod doc;
 mod input_fence;
+mod keep;
 mod put;
 mod run;
 mod terminal_replies;
 mod types;
 use doc::*;
+pub(crate) use keep::compat_params;
+use keep::terminal_keep;
 use put::*;
 pub use put::{begin_read, forget_puts};
 mod waiting;
@@ -117,7 +121,7 @@ methods! { Ctx<'_>;
         "Remove a finished terminal.",
         errors ["not_found", "machine_unknown", "live", "unavailable"];
     "terminal.keep" => terminal_keep, KeepParams => Public,
-        "Set whether a live terminal restarts as a shell after loss, including death by signal without an exit code. `recover` sets an argv that runs once instead of that shell after the next loss, then the shell; absent leaves it, empty forgets it. Exit with a code and explicit kill close it. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable"];
+        "Set whether a live terminal restarts after loss, including death by signal without an exit code, and its recovery record. `recover` {command, folder?, env?} (`recovery` is an alias) sets what runs again instead of a shell after every loss; it is never consumed, a failed relaunch is retried with backoff (1.5 s doubling to 60 s, no limit) and the terminal never gets a shell while a command is set. `recover` as an argv sets the command only; absent leaves the record, an empty command forgets it. `expect_revision` makes the update compare-and-set (`conflict`); 0 means no record exists yet. `keep` defaults to true. An exit with a code after the program was stable, and an explicit kill, close the terminal and forget the record. Recovery runs on every OS after a grace delay, except while the core stops/restarts or Windows reports session shutdown. Streams end on loss; reattach after restarted.", errors ["not_found", "invalid_params", "unavailable", "conflict"];
     "terminal.sleep" => terminal_sleep, TerminalParams => Public,
         "Put an eligible kept terminal to sleep; its screen and record remain. A live or waking child gives a `not_eligible` error with `data.reason: live_child`, `data.blocker_count` (number of live or waking children), and `data.blocker: {terminal, name, program}` (the first local child by terminal number, otherwise the first mirrored child by address). The address is as seen by the caller; name and program may be null. Program is the foreground executable basename, or the basename of argv[0] if unknown, never its path or arguments.", errors ["not_found", "machine_unknown", "not_eligible", "unavailable"];
     "terminal.wake" => terminal_wake, TerminalParams => Public,
@@ -458,35 +462,6 @@ async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, R
     }
     core.flush_saved().await?;
     Ok(RemoveResult { removed: crate::terminals::address(id) })
-}
-
-async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public, RpcError> {
-    let id = resolve(core, &p.terminal)?;
-    {
-        let mut st = core.lock();
-        let t = st.reg.terminals.get_mut(&id).expect("resolved");
-        if !t.is_live() {
-            return Err(RpcError::invalid_params("only live terminals can be kept"));
-        }
-        if !p.keep && p.recover.as_ref().is_some_and(|argv| !argv.is_empty()) {
-            return Err(RpcError::invalid_params("a recovery command needs keep"));
-        }
-        t.keep = p.keep;
-        if !p.keep || p.recover.is_some() {
-            t.recover = p.recover.filter(|argv| !argv.is_empty());
-        }
-        let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
-        let recover = t.recover.clone();
-        core.emit(&mut st, "keep", id, json!({"keep": p.keep, "recover": recover}));
-        if let Some(reason) = lost {
-            core.record_finish(&mut st, id, proto::Exit { code: None, signal: None }, &reason);
-            core.changed.notify_waiters();
-        }
-        core.save(&st);
-    }
-    let result = record(core, id).map(Public);
-    core.flush_saved().await?;
-    result
 }
 
 async fn terminal_sleep(core: Ctx<'_>, p: TerminalParams) -> Result<Public, RpcError> {

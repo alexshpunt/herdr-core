@@ -56,7 +56,7 @@ async fn requesting_every_public_field_matches_the_full_terminal_record() {
         let mut st = core.lock();
         let id = st.reg.resolve(&address).unwrap();
         let terminal = st.reg.terminals.get_mut(&id).unwrap();
-        terminal.recover = Some(vec!["recover".into()]);
+        terminal.arm_recovery_command(vec!["recover".into()]);
         terminal.foreground = Some(crate::foreground::Foreground {
             pid: 123,
             name: "program".into(),

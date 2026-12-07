@@ -168,6 +168,12 @@ Each event's `data`, and how to apply it to a snapshot:
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
 | `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null |
+| `recovery.armed` | `{revision, command, folder, env_keys, state, attempts, ...}`: the record was set or changed (key names of `env`, never values) | set `recovery` (and `recover` = `command`); `terminal.get` has the values |
+| `recovery.cleared` | `{reason, revision}`: `keep_off`, `forgotten`, `killed` or `exited` | drop `recovery` and `recover` |
+| `recovery.attempt` | `{attempt, command, folder, env_keys, state, ...}`: a relaunch is about to start | set `recovery.state: "launching"` |
+| `recovery.running` | `{state, attempts, ...}`: the relaunched program started | set `recovery.state: "running"` |
+| `recovery.stable` | `{stable_since_ms, ...}`: it stayed up for `stable_after`; failed attempts are forgotten | set `recovery.state`, `attempts: 0`, `stable_since_ms`, `error: null` |
+| `recovery.failed` | `{attempt, error: {kind, message, exit_code, signal, ms}, state, attempts, next_attempt_ms}`: an attempt failed | set `recovery.error`, `state` (`backoff`, then `failed` after `failed_after` in a row), `attempts` and `next_attempt_ms` |
 | `slept` | `{at}` | set `state: "asleep"` and `slept_at: at`, clear `pid`, `reason` and `wake_attempt_id`, and drop `foreground` |
 | `waking` | `{wake_attempt_id}` | set `state: "waking"` and `wake_attempt_id`, and clear `wake_error` |
 | `woke` | `{pid, wake_attempt_id}` | set `state: "live"` and `pid` (null if omitted), clear `reason`, `wake_error` and `wake_attempt_id`, and reattach |
@@ -196,10 +202,11 @@ input already being delivered. It returns the post-spawn record, or
 `unavailable` after 10 seconds. An asleep terminal wakes normally.
 Concurrent restarts during sleep or wake, and sends that wake the terminal
 during that restart, share one wake attempt. A failed launch leaves it
-asleep and emits `wake_failed`.
+asleep and emits `wake_failed`. A terminal that is lost and waiting for the
+next retry of its recovery record is relaunched at once.
 
 Full records from a core that supports restart always include `restartable`:
-a kept terminal with a non-empty recovery command, `live` or `asleep` and
+a kept terminal with a recovery record (non-empty command), `live` or `asleep` and
 not in the middle of entering sleep. Incremental events do not carry the
 field. If the record has the key, recompute it after `keep`, `slept`,
 `waking`, `woke`, `wake_failed`, `finished` or `lost` from the updated
@@ -221,12 +228,31 @@ Death by signal without an exit code is loss (`signaled`) for kept terminals;
 non-kept behavior is unchanged. Windows reports no signals, so `signaled` never
 fires there: native termination normally reports an exit code. A replacement
 killed by a shutdown signal is lost again instead of closing its record.
-Repeated failures back off by 1.5, 3, 6, 12, 30, then 60 seconds forever; a
+Repeated failures of a shell restart back off by 1.5, 3, 6, 12, 30, then 60 seconds forever; a
 program that lived at least 10 seconds resets the delay. Recovery
 runs on every OS after a grace delay, but not while the core stops/restarts
-or Windows reports session shutdown. During recovery, send/keys/interrupt/attach
-return `unavailable`: "lost, waiting for its new shell"; retry after `restarted`.
-Server stop parks kept terminals; the next core start gives them fresh shells.
+or Windows reports session shutdown.
+
+With a recovery record (`terminal.keep {terminal, keep: true, recovery: {command, folder?, env?},
+expect_revision?}`, or `terminal.run` with `recovery`; the older `recover` argv still sets the command) the core
+runs `command` again after every loss instead of a shell, with the program's environment, then the saved
+overrides, then `recovery.env` (launch variables only: the record is saved and `terminal.get` returns it, events
+carry key names). `folder` null means the terminal's last folder, then its start folder. Starting it does not
+consume the record: it survives holder loss, Core crashes and cold starts until a client sets another one, clears
+it (`recovery: {command: []}`, `--no-recover`, `keep: false`), the terminal is killed, or the program exits on its
+own after it was stable. The core never starts a shell on its own while a record is set. `recovery.revision`
+goes up by one each time `command`, `folder` or `env` change (the core's own attempts never change it);
+`expect_revision` makes a write compare-and-set and fails with `conflict` when the revision differs. A relaunch
+that fails (`spawn_failed`, `folder_missing`, `command_empty`) or dies before `stable_after` seconds
+(default 30; `exited_early`, `holder_lost`) is retried at 1.5, 3, 6, 12, 24, 48, then 60 seconds, with no attempt
+limit. The error is in `recovery.error` and the `recovery.failed` event, and on the screen; `recovery.state` is
+`backoff` between attempts and `failed` once `failed_after` (default 10) attempts in a row failed. After a start,
+terminals are relaunched parents first, `recovery_stagger_ms` (default 750) apart. `hello.features` lists
+`recovery_record` on cores that support it.
+
+During recovery, send/keys/interrupt/attach
+return `unavailable`: "lost, waiting for its new shell" (with a record: its next attempt's time); retry after `restarted`.
+Server stop parks kept terminals; the next core start gives them fresh shells, or relaunches their recovery record.
 Waits end on `lost` as on `finished`: they follow the program, not the kept record.
 
 An initial spawn that times out remains claimed with `reason: "spawn_pending"`;
@@ -237,7 +263,8 @@ the claim and retries if kept, or finishes if keep was disabled.
 
 `reason` on a finished terminal: `exited`, `killed`, `server_stop`,
 `host_shutdown`, `holder_lost`, `stopped_by_restart`. Kept live records may
-also have `reason: "signaled"` while waiting for a new shell. `seq` rises by one per event, in order. A `heartbeat`
+also have `reason: "signaled"` or `"exited_early"` (a recovery command that died before it was stable)
+while waiting for a new program. `seq` rises by one per event, in order. A `heartbeat`
 arrives every 15 s with the current `seq` (when no events are queued for you). A subscriber that falls behind
 gets `missed` with a fresh snapshot: drop events whose `seq` is not above
 it. `seq` restarts with each core process; take a fresh snapshot after

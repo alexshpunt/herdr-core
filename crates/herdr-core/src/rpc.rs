@@ -224,7 +224,7 @@ macro_rules! methods {
             -> Result<serde_json::Value, $crate::rpc::RpcError> {
             match method {
                 $($name => {
-                    let params: $params = $crate::rpc::parse_params(params)?;
+                    let params: $params = $crate::rpc::parse_params($crate::api::compat_params($name, params))?;
                     let result: $result = $handler(ctx, params).await?;
                     serde_json::to_value(result)
                         .map_err(|e| $crate::rpc::RpcError::internal(e.to_string()))

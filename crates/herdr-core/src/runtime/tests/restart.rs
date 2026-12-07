@@ -22,7 +22,7 @@ fn running(core: &Core) -> (u32, mpsc::Receiver<Vec<u8>>) {
         .unwrap();
     let t = st.reg.terminals.get_mut(&id).unwrap();
     assert_eq!(t.address, TERMINAL);
-    t.recover = Some(vec!["recover".into()]);
+    t.arm_recovery_command(vec!["recover".into()]);
     t.pid = Some(41);
     t.holder = Some("fixture".into());
     t.program_started_ms = Some(0);

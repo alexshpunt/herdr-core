@@ -336,16 +336,17 @@ fn an_explicit_recovery_command_takes_precedence_over_a_program_resume_report() 
     let kept = s.json(&["keep", &t, "--", "/bin/sh", "-c", "touch \"$1\"", "sh", proof.to_str().unwrap()]);
     assert!(kept["recover"].is_array());
 
-    f.holder_loss(&t);
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap();
+    assert_eq!(unsafe { libc::kill(holder as i32, libc::SIGKILL) }, 0);
 
     wait_until("explicit recovery command ran", || proof.exists());
-    wait_until("the shell follows explicit recovery", || {
+    assert!(!s.root.join("resumed").exists(), "the program's resume report did not take over");
+    // The command exits at once, so it is retried on its backoff: never replaced by a shell, never consumed.
+    wait_until("the command is retried, not replaced", || {
         let current = get(s, &t);
-        current["pid"].is_number() && current["argv"][0] == bash().to_str().unwrap()
+        current["recover"].is_array() && current["recovery"]["attempts"].as_u64().is_some_and(|n| n >= 1)
     });
-    f.verify_shell(&t);
-    assert!(!s.root.join("resumed").exists());
-    assert!(get(s, &t)["recover"].is_null());
+    assert_ne!(get(s, &t)["argv"][0], bash().to_str().unwrap());
 }
 
 #[test]

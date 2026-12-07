@@ -39,11 +39,19 @@ pub struct Terminal {
     /// Recover a lost terminal in place using its OSC 7577 resume command or a shell. Ordinary exits and kills are final.
     #[serde(default)]
     pub keep: bool,
-    /// Runs once in place of that shell after the next loss, then the shell
-    /// (set with `keep`; opaque to the core). Null once used or forgotten.
+    /// What runs again in place of a shell after a loss, and how its attempts stand (set with `keep` or `run`;
+    /// opaque to the core). Never consumed by a relaunch: cleared by an exit after the program was stable,
+    /// `keep` with no command, `--off` or a kill. Its `command` is also shown as `recover`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recover: Option<Vec<String>>,
-    /// Its program is the recovery command: when it ends, the shell starts.
+    pub recovery: Option<crate::recovery::Recovery>,
+    /// Counts every change of the record, including clearing it, so revisions are never reused.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub recovery_rev: u64,
+    /// The one-shot `recover` of a record an older core saved: read once, then turned into `recovery`.
+    #[serde(default, rename = "recover", skip_serializing)]
+    #[schemars(skip)]
+    pub(crate) legacy_recover: Option<Vec<String>>,
+    /// Its program was started from the recovery record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovering: bool,
     /// Committed PTY fence for an in-place process replacement.
@@ -95,9 +103,9 @@ pub struct Terminal {
     /// spawn timed out, but the holder may still be starting it):
     /// exited, killed, server_stop, host_shutdown (Windows
     /// is ending the session, including logout), signaled (a kept program
-    /// died by signal without an exit code), recovered (its recovery command
-    /// ended; the shell follows), holder_lost (its holder
-    /// died), stopped_by_restart (nothing ran it any more after a restart).
+    /// died by signal without an exit code), exited_early (a relaunched
+    /// recovery command ended before it was stable; the core retries it),
+    /// holder_lost (its holder died), stopped_by_restart (nothing ran it any more after a restart).
     pub reason: Option<String>,
     pub created_ms: u64,
     pub finished_ms: Option<u64>,
@@ -207,7 +215,7 @@ impl Terminal {
     }
 
     pub(crate) fn has_kept_recovery(&self) -> bool {
-        self.keep && self.recover.as_ref().is_some_and(|argv| !argv.is_empty())
+        self.keep && self.recover_argv().is_some_and(|argv| !argv.is_empty())
     }
 
     pub(crate) fn restartable(&self) -> bool {
@@ -224,6 +232,17 @@ impl Terminal {
                 "asleep",
                 format!("{} has no available program", self.address),
                 "wake the terminal first",
+            ));
+        }
+        if let Some(r) = self.recovery.as_ref().filter(|_| self.recovery_waiting()) {
+            return Err(RpcError::new(
+                "unavailable",
+                format!(
+                    "{} is lost, and its recovery command failed; the next attempt is in {} s",
+                    self.address,
+                    r.retry_in_ms(crate::runtime::now_ms()).div_ceil(1000)
+                ),
+                "retry after the restarted event, or `hc restart` it to try at once",
             ));
         }
         if self.is_live() && self.pid.is_none() && self.reason.is_some() {
@@ -346,7 +365,9 @@ impl Registry {
                 argv: new.argv,
                 cwd: new.cwd,
                 keep: new.keep,
-                recover: None,
+                recovery: None,
+                recovery_rev: 0,
+                legacy_recover: None,
                 recovering: false,
                 input_fence: None,
                 last_cwd: None,
@@ -433,7 +454,12 @@ impl Registry {
             let pending = t.keep
                 && matches!(
                     reason,
-                    "holder_lost" | "stopped_by_restart" | "server_stop" | "host_shutdown" | "signaled" | "recovered"
+                    "holder_lost"
+                        | "stopped_by_restart"
+                        | "server_stop"
+                        | "host_shutdown"
+                        | "signaled"
+                        | "exited_early"
                 );
             t.state = if pending { "live" } else { "finished" }.into();
             if let Some(f) = &t.foreground {
@@ -445,9 +471,11 @@ impl Registry {
                         && signal.is_some_and(|signal| !crate::platform::resume_shutdown_signal(signal));
                     resume.lost(t.program_started_ms, now_ms, drop_root);
                 }
-                t.schedule_restart(now_ms);
-                if reason == "recovered" {
-                    t.restart_after_ms = now_ms; // its shell, at once
+                if t.recovery.is_some() {
+                    // Its record schedules the next attempt, and has already counted this loss.
+                    t.program_started_ms = None;
+                } else {
+                    t.schedule_restart(now_ms);
                 }
                 t.pid = None;
                 t.holder = None;
@@ -538,6 +566,7 @@ const PRIVATE: &[&str] = &[
     "restart_delay_ms",
     "program_started_ms",
     "recovering",
+    "recovery_rev",
     "input_fence",
     "activity_ms",
     "sleeping",
@@ -554,6 +583,10 @@ impl Serialize for Public {
         if let Some(fields) = value.as_object_mut() {
             PRIVATE.iter().for_each(|k| drop(fields.remove(*k)));
             fields.insert("restartable".into(), self.0.restartable().into());
+            // The older one-shot field, now the record's command; it no longer disappears after a relaunch.
+            if let Some(command) = self.0.recover_argv() {
+                fields.insert("recover".into(), serde_json::json!(command));
+            }
         }
         value.serialize(s)
     }
@@ -571,6 +604,14 @@ impl JsonSchema for Public {
             props.insert(
                 "restartable".into(),
                 serde_json::json!({"type": "boolean", "description": "Whether a kept terminal with a recovery command can be restarted now."}),
+            );
+            props.insert(
+                "recover".into(),
+                serde_json::json!({
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "The recovery command (`recovery.command`), for clients that predate `recovery`. Absent without one."
+                }),
             );
         }
         if let Some(required) = schema.get_mut("required").and_then(|r| r.as_array_mut()) {

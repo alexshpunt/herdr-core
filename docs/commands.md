@@ -255,7 +255,7 @@ Usage: hc keep [OPTIONS] <TERMINAL> [-- <RECOVER>...]
 
 Arguments:
   <TERMINAL>    The terminal: `t7`, a name, or `machine/t7`
-  [RECOVER]...  After `--`: a command to run once in place of the recovery shell after the next loss; when it ends, however it ends, the shell starts. The core never reads or derives it. Absent leaves it as it is; empty or `--off` forgets it
+  [RECOVER]...  After `--`: the recovery command: after every loss the core runs it in place of a shell, retrying with backoff while it fails; it is never consumed. The core never reads or derives it. Folder and environment stay. Absent leaves it as it is; empty or `--off` forgets it. Over the API it may also be the whole record `{command, folder?, env?}`, which replaces command, folder and environment
 
 Options:
       --json        JSON output even in a terminal

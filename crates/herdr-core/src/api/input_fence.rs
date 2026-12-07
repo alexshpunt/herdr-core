@@ -100,7 +100,11 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
                     .filter(|argv| !argv.is_empty())
                     .ok_or_else(|| RpcError::invalid_params("missing recovery command"))?;
                 let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
-                t.input_fence = Some(InputFence { nonce: p.nonce, previous_recover: t.recover.replace(recover) });
+                let previous_recover = t.recover_argv().cloned();
+                t.input_fence = Some(InputFence { nonce: p.nonce, previous_recover });
+                if t.arm_recovery_command(recover) {
+                    core.recovery_armed(&mut st, id);
+                }
                 st.gates.get_mut(&id).expect("prepared terminal").fence = None;
                 core.save(&st);
                 true
@@ -115,7 +119,13 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
                     let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
                     let fence = t.input_fence.take().expect("committed fence");
                     if matches!(p.operation, Operation::Cancel) {
-                        t.recover = fence.previous_recover;
+                        if let Some(command) = fence.previous_recover {
+                            if t.arm_recovery_command(command) {
+                                core.recovery_armed(&mut st, id);
+                            }
+                        } else if t.clear_recovery() {
+                            core.recovery_cleared(&mut st, id, "forgotten");
+                        }
                     } else {
                         // A recovered Pi is a normal kept program, not a one-shot launcher.
                         t.recovering = false;

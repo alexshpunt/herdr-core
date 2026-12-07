@@ -355,15 +355,12 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   including `.zprofile` on macOS. Starts through systemd or launchd also keep
   settings from the user service manager, with login exports taking precedence.
   Login PATH comes first, then any extra directories from the caller's PATH.
-  Profiles have five seconds and a
-  combined 1 MiB output limit. The core ends remaining profile jobs after
+  Profiles have five seconds and a combined 1 MiB output limit. The core ends remaining profile jobs after
   capture. A failed or blocked profile uses platform defaults plus the caller's
   extra PATH directories. Nushell login capture also falls back to these defaults.
-  The core logs the shell and failure
-  reason in `core.log`. On Windows, the core starts from the user and system
+  The core logs the shell and failure reason in `core.log`. On Windows, the core starts from the user and system
   environment. Reconnecting to a running core keeps its environment.
-  After a crash with no restart handoff, the replacement uses the same
-  default start rules.
+  After a crash with no restart handoff, the replacement uses the same default start rules.
 - `hc run` without a command starts this machine's own shell. On macOS,
   this is a login shell so it loads the login environment; explicit commands
   are unchanged. Recovery shells use the same rule.
@@ -381,7 +378,7 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   missing or refuses connections. Host displays (including SSH forwarding) stay as they are.
   A missing `XAUTHORITY` file does not remove a display.
 - `hc keep <t>` (or `run --keep`) brings back a lost terminal in place.
-  Without an explicit recovery command it uses the program's OSC 7577 resume
+  Without a recovery record it uses the program's OSC 7577 resume
   command, or starts a shell. Resume requires an unelevated core and private
   state directory; on Windows it requires PowerShell, state under the user
   profile, and uses the resolved program path as argv[0]. A Windows program
@@ -398,11 +395,13 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   text. The screen is consumed once and starts blank if nothing was saved.
   Reattach and retry pending input after `restarted`. Resume reports sent while
   the core is down for over a minute are missed until the program reports again.
-- `hc keep <t> -- <argv>` sets an opaque recovery command: after the next loss
-  it takes priority over OSC 7577 and runs once in the same folder and environment.
-  The shell starts when it ends (`lost` with reason `recovered`). A program
-  can set its own command: `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`.
-  `--no-recover` or `--off` forgets it. Clients can read it: no secrets.
+- `hc keep <t> -- <argv>` sets an opaque recovery record (API: `terminal.keep` `recovery` `{command, folder, env}`,
+  launch variables only, never secrets; `expect_revision` is compare-and-set, else `conflict`). After every loss,
+  Core crash or cold start included, the core runs it again, never a shell instead; starting it does not consume it.
+  `--no-recover`, `--off`, kill, or the program's own exit after `stable_after` (30 s) forgets it. A launch that
+  fails or dies early retries on backoff 1.5 s to 60 s, no limit: see `recovery.error` and the `recovery.failed`
+  event; `recovery.state` is `failed` after 10 in a row. A program sets its own:
+  `hc keep "$HC_TERMINAL_ID" -- claude --resume <id>`.
 - Idle, done, or unreported kept terminals with recovery, no live child and no hold sleep after 900 seconds of inactivity.
   `hc sleep <t>` freezes the screen and refuses input; `hc wake <t>` or `hc send` wakes it. Reattach after `woke`.
   `wake_attempt_id` identifies the current or last failed attempt (`waking`, `woke`, `wake_failed`) and clears on success.

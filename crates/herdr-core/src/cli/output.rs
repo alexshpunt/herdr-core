@@ -8,6 +8,13 @@ pub(super) fn status(t: &Value) -> (String, &'static str) {
     if let Some(state @ ("asleep" | "waking")) = t["state"].as_str() {
         return (state.into(), HOLLOW);
     }
+    if t["state"] == "live" && t["pid"].is_null() {
+        match t["recovery"]["state"].as_str() {
+            Some("backoff") => return ("recovering".into(), HOLLOW),
+            Some("failed") => return ("recovery failed".into(), "\x1b[31m\u{25cb}\x1b[39m"),
+            _ => {}
+        }
+    }
     if t["state"] != "live" {
         let word = match (t["exit_code"].as_i64(), t["signal"].as_i64()) {
             (Some(code), _) => format!("exit {code}"),
@@ -277,6 +284,26 @@ pub(super) fn line_state(m: &Value) -> String {
     }
 }
 
+/// A recovery record for a person: its state and what failed. The environment shows as key names only:
+/// its values are the launcher's, and are not for a screen or a log.
+pub(super) fn recovery_line(r: &Value) -> String {
+    let mut line =
+        format!("{} (revision {}, attempts {})", r["state"].as_str().unwrap_or("?"), r["revision"], r["attempts"]);
+    if let Some(error) = r["error"].as_object() {
+        let message = error.get("message").and_then(Value::as_str).unwrap_or("?");
+        line.push_str(&format!(", last failure: {message}"));
+    }
+    if let Some(at) = r["next_attempt_ms"].as_u64() {
+        let secs = at.saturating_sub(crate::runtime::now_ms()).div_ceil(1000);
+        line.push_str(&format!(", next attempt in {secs} s"));
+    }
+    let keys: Vec<&str> = r["env"].as_object().into_iter().flatten().map(|(key, _)| key.as_str()).collect();
+    if !keys.is_empty() {
+        line.push_str(&format!(", environment: {}", keys.join(" ")));
+    }
+    line
+}
+
 pub(super) fn describe(t: &Value) -> String {
     let labels: Vec<String> = t["labels"]
         .as_object()
@@ -297,6 +324,9 @@ pub(super) fn describe(t: &Value) -> String {
     );
     if let Some(first) = t.get("first_message").filter(|f| f["sent"] == false) {
         description.push_str(&format!("\n  first message NOT sent: {}", first["reason"].as_str().unwrap_or("?")));
+    }
+    if let Some(recovery) = t.get("recovery").filter(|r| r.is_object()) {
+        description.push_str(&format!("\n  recovery: {}", recovery_line(recovery)));
     }
     description
 }

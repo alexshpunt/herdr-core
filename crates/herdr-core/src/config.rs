@@ -29,6 +29,13 @@ pub struct Config {
     pub history_mb: Option<f64>,
     /// After a kept program is lost, show its last saved screen above its replacement (default off).
     pub restore_screen: Option<bool>,
+    /// Seconds a relaunched recovery command must stay up before its failed attempts are forgotten (default 30).
+    #[serde(default, deserialize_with = "seconds")]
+    pub stable_after: Option<Duration>,
+    /// Failed relaunches in a row after which a recovery reads `failed` (default 10); retries go on.
+    pub failed_after: Option<u32>,
+    /// Milliseconds between two relaunches of one recovery pass, parents first (default 750).
+    pub recovery_stagger_ms: Option<u64>,
     /// Seconds of inactivity before an eligible terminal sleeps (default 900, 0 disables).
     pub sleep_after: Option<u64>,
     /// Where the core listens (default under $XDG_RUNTIME_DIR). `HC_SOCKET` wins.
@@ -70,6 +77,18 @@ impl Config {
 
     pub fn machine_timeout(&self) -> std::time::Duration {
         std::time::Duration::from_secs_f64(self.machine_timeout.filter(|s| s.is_finite() && *s > 0.0).unwrap_or(30.0))
+    }
+
+    pub fn stable_after_ms(&self) -> u64 {
+        self.stable_after.map_or(crate::recovery::STABLE_AFTER_MS, |d| d.as_millis() as u64)
+    }
+
+    pub fn failed_after(&self) -> u32 {
+        self.failed_after.filter(|n| *n > 0).unwrap_or(crate::recovery::FAILED_AFTER)
+    }
+
+    pub fn recovery_stagger(&self) -> Duration {
+        Duration::from_millis(self.recovery_stagger_ms.unwrap_or(crate::recovery::STAGGER_MS))
     }
 
     pub fn history_bytes(&self) -> usize {
