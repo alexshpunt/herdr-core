@@ -294,8 +294,11 @@ async function runCase(kind, o) {
     // The next stop of every child reaches its parent, GUI v2 panes included.
     result.noticesAfter = {};
     for (const spec of LAYOUT.filter(s => s.parent)) {
+      // A manager's own stop notice waits while one of its helpers still works: a held mid-turn helper that survived the fault
+      // (the Core kill) keeps its manager's notice back until the hold ends, so the wait must outlast it.
+      const holdsHelper = LAYOUT.some(child => child.parent === spec.name && o.midTurn.includes(child.name) && result.midTurn[child.name]?.ok);
       result.noticesAfter[spec.name] = result.after[spec.name].verdict === expected[spec.name]
-        ? await stopReaches(w, provider, before[spec.name], 'after') : { ok: false, reason: 'the child is not on its session' };
+        ? await stopReaches(w, provider, before[spec.name], 'after', { timeoutMs: holdsHelper ? 150_000 : 60_000 }) : { ok: false, reason: 'the child is not on its session' };
     }
     log(id, `notices after: ${Object.entries(result.noticesAfter).map(([n, r]) => `${n}=${r.ok ? 'yes' : 'NO'}`).join(' ')}`);
 
