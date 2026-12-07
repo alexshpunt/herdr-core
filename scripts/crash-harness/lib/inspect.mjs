@@ -3,7 +3,16 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { basename } from 'node:path';
 import { hc } from './sandbox.mjs';
 
-export const VOLATILE_LABELS = new Set(['herdr.pi', 'herdr.rpc', 'herdr.rpc.transition', 'herdr.rpc.error', 'herdr.view']);
+// `herdr.app.request` is the id of the App's launch request: the App publishes a new one when it reconnects to a new Core.
+// `herdr.stereo.bridge` names the bridge socket of the running Stereo process and `herdr.seen` counts how often the App saw the
+// terminal: both belong to the process or the observer, not to the terminal's place.
+export const VOLATILE_LABELS = new Set(['herdr.pi', 'herdr.rpc', 'herdr.rpc.transition', 'herdr.rpc.error', 'herdr.view', 'herdr.app.request', 'herdr.stereo.bridge', 'herdr.seen']);
+
+/** A label's value as far as it identifies the terminal: `herdr.app` carries an epoch that changes with every App start, its `app` id does not. */
+function stable(key, value) {
+  if (key !== 'herdr.app' || typeof value !== 'string') return value;
+  try { return JSON.parse(value).app; } catch { return value; }
+}
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'fish', 'dash', 'nu']);
 
 function cmdline(pid) {
@@ -72,7 +81,8 @@ function guiDetails(t, argv) {
 
 /** One terminal as it is now. Never throws: a terminal that cannot be read reports `error`. */
 export async function snapshot(w, ref, name = ref) {
-  const t = await hc(w, ['get', ref, '--json'], { allowFail: true, timeout: 15_000 });
+  // `w.hcCall` lets another stand (the App tree test) run `hc` its own way.
+  const t = await (w.hcCall ?? hc)(w, ['get', ref, '--json'], { allowFail: true, timeout: 15_000 });
   if (t.error) return { name, error: t.error };
   const argv = (t.pid && cmdline(t.pid)) || t.argv || [];
   const foreground = t.foreground?.argv ?? [];
@@ -84,7 +94,7 @@ export async function snapshot(w, ref, name = ref) {
     // The session a Pi runs on: its own --session, else the one its recovery command names (a fresh launch has none yet).
     session: gui ? gui.session : option(piArgv, '--session') ?? (kind === 'pi' || kind === 'pi-in-shell' ? option(t.recover ?? [], '--session') : undefined), gui, cwd: (t.pid && cwdOf(t.pid)) ?? t.cwd, recordCwd: t.cwd,
     status: t.status?.state ?? null, turn: t.turn, restartable: t.restartable, parent: t.parent, keep: t.keep,
-    recover: t.recover ?? null, recoverSession: gui ? gui.planSession : option(t.recover ?? [], '--session'),
+    recover: t.recover ?? null, recovery: t.recovery ?? null, recoverSession: gui ? gui.planSession : option(t.recover ?? [], '--session'),
     labels: t.labels ?? {}, wakeError: t.wake_error ?? null, exitCode: t.exit_code ?? null,
   };
 }
@@ -95,7 +105,7 @@ export function verdict(before, after) {
   if (after.state !== 'live') return 'gone';
   // `herdr.pi` is Pi's own report (pid, socket, token): it changes with every Pi process by design.
   // The route, view and notice labels describe the current process, not the terminal's place; they change by design.
-  const sameLabels = Object.entries(before.labels).every(([key, value]) => VOLATILE_LABELS.has(key) || after.labels[key] === value);
+  const sameLabels = Object.entries(before.labels).every(([key, value]) => VOLATILE_LABELS.has(key) || stable(key, after.labels[key]) === stable(key, value));
   const where = after.cwd === before.cwd && sameLabels && after.parent === before.parent;
   if (after.kind === 'gui-v2-runtime') {
     if (!after.gui?.live) return 'gui-v2-not-live';

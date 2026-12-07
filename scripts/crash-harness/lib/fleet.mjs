@@ -1,9 +1,11 @@
 // The fleet of one case: kept Pi terminals nested as parents and children, like Herdr subagents.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { hc, rpc, launcherEnvironment } from './sandbox.mjs';
+import { hc as sandboxHc, rpc, launcherEnvironment } from './sandbox.mjs';
 import { snapshot } from './inspect.mjs';
 
+/** `hc` of the harness's own sandbox, or of another stand (the App tree test sets `w.hcCall`). */
+const hc = (w, ...rest) => (w.hcCall ?? sandboxHc)(w, ...rest);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 export { sleep };
 
@@ -75,6 +77,27 @@ export async function firstTurn(w, name, text) {
     await sleep(500);
   }
   return false;
+}
+
+/**
+ * Puts a terminal in the middle of a turn: the fake provider holds the answer to a `SLOWONCE` message for `ms`, the first time
+ * it sees the marker. Resolves with the marker once the terminal works; the fault must come while it still does.
+ */
+export async function startMidTurn(w, name, provider, ms = 120_000, send = text => hc(w, ['send', name, text], { allowFail: true }), suffix = '') {
+  const marker = `mid-${w.id}-${name}${suffix}`;
+  const known = provider.requests.length;
+  await send(`SLOWONCE:${ms}:${marker} please keep working on this`);
+  for (let i = 0; i < 60; i++) {
+    const now = await snapshot(w, name);
+    if (now.status === 'working' && provider.requests.slice(known).some(request => request.users?.some(user => user.includes(marker)))) return { ok: true, marker, at: Date.now() };
+    await sleep(500);
+  }
+  return { ok: false, marker, reason: 'the terminal did not start working' };
+}
+
+/** Whether a conversation that holds `marker` reached the provider again after `since` (the turn was continued). */
+export function continuedSince(provider, marker, since) {
+  return provider.requests.filter(request => request.at > since && request.users?.some(user => user.includes(marker))).length;
 }
 
 /** How many `<hc from=... child>` notes a parent's screen shows. */

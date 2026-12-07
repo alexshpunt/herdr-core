@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { startFakeProvider } from './fake-openai.mjs';
 import { createSandbox, hc, infrastructure, marked, powerOff, coreLog, stateDir } from './lib/sandbox.mjs';
 import { snapshot, verdict } from './lib/inspect.mjs';
-import { LAYOUT, awaitArmed, exitNoticeReaches, firstTurn, launchFleet, reportReaches, screenTail, sleep } from './lib/fleet.mjs';
+import { LAYOUT, awaitArmed, continuedSince, exitNoticeReaches, firstTurn, launchFleet, reportReaches, screenTail, sleep, startMidTurn } from './lib/fleet.mjs';
 import { prepareGui } from './lib/gui-v2.mjs';
 import { markdownReport } from './lib/report.mjs';
 
@@ -17,7 +17,7 @@ const EXTRA = ['storm-core', 'reboot-twice', 'gui-start-failure'];
 
 function parse(argv) {
   const o = { cases: CASES, work: '/var/tmp/crash-harness', stormRestarts: 5, stormUptime: 8, settle: 60, launch: 'api', startDelay: 0, out: undefined,
-    expectFailures: false, noGui: false };
+    expectFailures: false, noGui: false, midTurn: ['exe1', 'exe3'] };
   for (let i = 0; i < argv.length; i++) {
     const [key, inline] = argv[i].split('=');
     const value = () => inline ?? argv[++i];
@@ -35,6 +35,8 @@ function parse(argv) {
       case '--settle': o.settle = Number(value()); break;
       case '--pi-start-delay': o.startDelay = Number(value()); break;
       case '--no-gui': o.noGui = true; break;
+      // Terminals that are in the middle of a turn when the fault comes (they must continue it); `none` for no such check.
+      case '--mid-turn': { const v = value(); o.midTurn = v === 'none' ? [] : v.split(','); break; }
       case '--launch': o.launch = value(); break;
       case '--restore-screen': o.restoreScreen = true; break;
       case '--expect-failures': o.expectFailures = true; break;
@@ -177,6 +179,17 @@ async function fault(w, kind, o, id) {
   return info;
 }
 
+/** The order and spacing of the Core's relaunches, from each terminal's last attempt time in its recovery record. */
+function staggerReport(after) {
+  const rows = LAYOUT.map(spec => ({ name: spec.name, parent: spec.parent, at: after[spec.name].recovery?.last_attempt_ms ?? null, attempts: after[spec.name].recovery?.attempts ?? null }));
+  const at = name => rows.find(row => row.name === name)?.at;
+  const timed = rows.filter(row => row.at).sort((a, b) => a.at - b.at);
+  const gapsMs = timed.slice(1).map((row, index) => row.at - timed[index].at);
+  return { rows, order: timed.map(row => row.name), gapsMs, minGapMs: gapsMs.length ? Math.min(...gapsMs) : null,
+    complete: timed.length === rows.length && rows.every(row => !row.attempts),
+    parentsFirst: rows.every(row => !row.parent || !at(row.parent) || !row.at || at(row.parent) <= row.at) };
+}
+
 async function runCase(kind, o) {
   const id = `${kind}-${randomBytes(2).toString('hex')}`.replace(/[^a-z0-9-]/g, '');
   const dir = join(o.work, id.slice(0, 14));
@@ -231,10 +244,33 @@ async function runCase(kind, o) {
     for (const name of names) before[name] = await snapshot(w, name);
     log(id, `before: ${names.map(n => `${n}=${before[n].kind}${before[n].recover?.length ? '+recover' : ''}`).join(' ')}`);
 
+    // Some terminals are in the middle of a turn when the fault comes. The scripted provider holds the answer, so the turn is
+    // still running; after the recovery the Pi must continue it on its own (user decision, LPT-2246).
+    result.midTurn = {};
+    for (const name of o.midTurn.filter(name => before[name]?.kind === 'pi')) {
+      result.midTurn[name] = await startMidTurn(w, name, provider);
+      log(id, `${name}: mid-turn ${result.midTurn[name].ok ? 'running' : `NOT running (${result.midTurn[name].reason})`}`);
+    }
+    result.faultAt = Date.now();
     result.fault = await fault(w, kind, o, id);
+    result.faultEndedAt = Date.now();
     const watched = await settle(w, names, before, o.settle);
     result.waited = watched.waited;
     result.timeline = watched.timeline;
+    for (const [name, mid] of Object.entries(result.midTurn)) {
+      if (!mid.ok) continue;
+      // The continuation is a new request holding the marker, made after the fault; allow the rest of the window for it.
+      // A program that survived the fault (the Core died, the holder did not) was never interrupted: its turn simply runs on.
+      const survived = (await snapshot(w, before[name].address, name)).pid === before[name].pid;
+      const until = result.faultEndedAt + o.settle * 1000;
+      while (!survived && !continuedSince(provider, mid.marker, result.faultAt) && Date.now() < until) await sleep(500);
+      mid.continuedRequests = continuedSince(provider, mid.marker, result.faultAt);
+      mid.survived = survived;
+      mid.continued = survived || mid.continuedRequests > 0;
+      const end = await snapshot(w, before[name].address, name);
+      mid.finalStatus = end.status;
+      log(id, `${name}: turn ${survived ? 'was not interrupted (the program survived)' : mid.continued ? 'continued' : 'NOT continued'} (${mid.continuedRequests} request(s) after the fault), status ${end.status}`);
+    }
     result.after = {};
     for (const name of names) {
       const s = watched.last[name].s;
@@ -260,6 +296,18 @@ async function runCase(kind, o) {
     result.holderLog = existsSync(holderLog) ? readFileSync(holderLog, 'utf8').split('\n').filter(Boolean).slice(-20) : [];
     result.providerRequests = provider.requests.length;
     result.lost = names.filter(name => result.after[name].verdict !== w.expected[name]);
+    // Relaunch order: parents before children, with the Core's spacing between launches. Judged only when every terminal had a
+    // single attempt (a restart storm relaunches in several passes).
+    result.stagger = staggerReport(result.after);
+    result.shellSeen = names.filter(name => (result.timeline[name] ?? []).some(step => step.kind === 'shell' || step.kind === 'pi-in-shell'));
+    const singlePass = ['core-kill', 'holder-kill', 'reboot'].includes(kind);
+    result.failures = [
+      ...result.lost.map(name => `${name}: ${result.after[name].verdict}, expected ${w.expected[name]}`),
+      ...result.shellSeen.map(name => `${name}: a bare shell ran at some point after the fault`),
+      ...Object.entries(result.midTurn).filter(([, mid]) => !mid.ok || !mid.continued).map(([name, mid]) => `${name}: interrupted turn not continued (${mid.reason ?? 'no request after the fault'})`),
+      ...(singlePass && result.stagger.complete && !result.stagger.parentsFirst ? ['relaunches are not parents-first: ' + result.stagger.order.join(' → ')] : []),
+      ...(singlePass && result.stagger.complete && result.stagger.minGapMs < 600 ? [`relaunches are not spaced: smallest gap ${result.stagger.minGapMs} ms`] : []),
+    ];
     log(id, `after (${watched.waited}s): ${names.map(n => `${n}=${result.after[n].verdict}`).join(' ')}`);
   } catch (error) {
     result.error = String(error.stack || error);
@@ -279,5 +327,5 @@ for (const kind of options.cases) results.push(await runCase(kind, options));
 const report = markdownReport(results, options);
 writeFileSync(join(options.out, 'report.md'), report);
 console.log('\n' + report);
-const lost = results.some(r => r.error || r.lost?.length);
+const lost = results.some(r => r.error || r.failures?.length);
 process.exit(options.expectFailures ? (lost ? 0 : 1) : (lost ? 1 : 0));
