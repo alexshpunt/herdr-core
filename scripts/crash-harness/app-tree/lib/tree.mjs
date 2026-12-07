@@ -51,7 +51,7 @@ export async function buildTree(w, profile, { timeoutMs = 240_000 } = {}) {
 }
 
 /** Switches the pane of a terminal to GUI v2 (the user's own gesture) and waits for the broker and its labels. */
-export async function switchToGuiV2(w, name, { timeoutMs = 90_000 } = {}) {
+export async function switchToGuiV2(w, name, { timeoutMs = 45_000 } = {}) {
   const row = await snapshot(w, name);
   // A pane that is not on screen does not render, so GUI v2 cannot start in it: show its space first, as the user would.
   const space = placement(w)[row.address]?.space;
