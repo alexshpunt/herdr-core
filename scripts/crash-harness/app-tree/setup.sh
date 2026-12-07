@@ -11,13 +11,14 @@ appdir=${2:?directory on a Windows mount for the released App, for example /mnt/
 here=$(cd "$(dirname "$0")" && pwd)
 core_checkout=$(cd "$here/../../.." && pwd)
 
-APP_TAG=${APP_TAG:-fork-0.1.20-174}                 # herdr-app release with the Pi integration of LPT-2249 (0.1.20-fork.174.1)
+APP_TAG=${APP_TAG:-fork-0.1.20-188}                 # herdr-app release with the ownership fix of LPT-2318 and the GUI v2 continue prompt of LPT-2249 (07a981a1)
 APP_REPO=${APP_REPO:-alexshpunt/herdr-app}
 STEREO_REPO=${STEREO_REPO:-https://github.com/alexshpunt/pi-stereo-view.git}
-STEREO_REF=${STEREO_REF:-origin/experiment/lpt-1905-herdr-gui}   # GUI v2 with the recovery of LPT-2250 (PR 211)
+STEREO_REF=${STEREO_REF:-006e4d66}                  # pi-stereo-view develop: GUI v2 recovery (LPT-2250) and its recovery flag (LPT-2249)
 PASTE_REPO=${PASTE_REPO:-https://github.com/alexshpunt/pi-agent-paste.git}
 IDE_REPO=${IDE_REPO:-https://github.com/alexshpunt/pi-agent-ide.git}
-IDE_REF=${IDE_REF:-origin/develop}                  # pi-agent-herdr (subagent, stop notices) lives in the IDE monorepo
+PASTE_REF=${PASTE_REF:-db69da2}
+IDE_REF=${IDE_REF:-dc296197}                        # pi-agent-herdr (subagent, stop notices) lives in the IDE monorepo
 PI_VERSION=${PI_VERSION:-1.8.0}
 
 mkdir -p "$stand/bin" "$stand/run" "$appdir"
@@ -50,7 +51,7 @@ checkout() { # <dir> <repo> <ref>
 mkdir -p "$stand/pi-dist"
 (cd "$stand/pi-dist" && { [ -f package.json ] || npm init -y >/dev/null; } && npm install --no-audit --no-fund "@earendil-works/pi-coding-agent@$PI_VERSION")
 checkout "$stand/stereo" "$STEREO_REPO" "$STEREO_REF"
-checkout "$stand/paste" "$PASTE_REPO" origin/main
+checkout "$stand/paste" "$PASTE_REPO" "$PASTE_REF"
 checkout "$stand/ide" "$IDE_REPO" "$IDE_REF"
 (cd "$stand/stereo" && npm ci --no-audit --no-fund)
 (cd "$stand/paste" && npm ci --no-audit --no-fund)

@@ -77,8 +77,11 @@ started.
 4. After the fault, within `--settle` s: every agent is Pi (TUI) or a live GUI v2 pane on the same session file and folder; the
    App shows it in the same space and tab; its name is kept; it never ran a bare shell; the interrupted turns continue (the provider
    sees the conversation again) unless the program survived the fault.
-5. Every child's next stop reaches its parent again, GUI v2 panes included.
-6. Relaunch order and spacing from each terminal's `recovery.last_attempt_ms` (judged only when every terminal had one attempt,
+5. The "Herdr restarted this agent while it was working, so your last turn was cut off" prompt reaches every agent whose program
+   died in the middle of a turn exactly once (GUI v2 panes included) and no other agent (an idle agent, a pane switched from TUI,
+   an agent whose program survived the fault).
+6. Every child's next stop reaches its parent again, GUI v2 panes included.
+7. Relaunch order and spacing from each terminal's `recovery.last_attempt_ms` (judged only when every terminal had one attempt,
    and only for terminals that have a Core parent).
 
 ## What it does not cover
@@ -90,3 +93,13 @@ started.
 - A WSL VM power-off while Windows stays up is simulated by killing the processes; the VM itself is not stopped.
 - The App runs with the `wsl` setting, as on the laptop: every terminal runs through the Core in WSL, so there is no second,
   native Windows route to check besides the App process itself.
+- GUI v2 runs on the leaf executors only: Pi refuses the switch for an agent that follows live helpers, so a GUI v2 manager
+  is covered by the headless harness (its stand-in), not here.
+- Under a Core kill (`core-kill`) the Pi programs survive, so that case shows that nothing is lost and the App reconnects, not
+  a relaunch; `holder-kill`, `reboot` and `storm` relaunch every program.
+- The App process inherits the Windows environment of the machine (names only, never values, are listed in the report when they
+  look sensitive). It cannot be cleaned from WSL; every terminal gets the Core's clean variables, which the isolation check
+  verifies, and the App on the private desktop starts from an explicit minimal environment.
+- A manager's own stop notice waits while one of its helpers is still working; after `core-kill` the held helper survives, so
+  the check waits up to 150 s for such a manager.
+- The diagnosis case `baseline` has no fault and is not part of `all`.
