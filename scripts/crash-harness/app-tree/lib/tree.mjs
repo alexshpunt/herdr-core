@@ -3,7 +3,6 @@
 // integration and pi-agent-herdr do everything else. GUI v2 panes are switched by the App's own `pane.view` command.
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { LAYOUT } from '../../lib/fleet.mjs';
 import { snapshot } from '../../lib/inspect.mjs';
 import { app, appDo, hc, sleep } from './stand.mjs';
@@ -168,31 +167,20 @@ export async function probeStop(w, provider, child, { holdMs = 8000, timeoutMs =
 }
 
 /**
- * What the parent's follower reads about a child (diagnosis of LPT-2318): the Core's record of the terminal (`hc get`), the same
- * record through the App's ownership route, and the ownership read of herdr-orchestration with the identity the App's inspect
- * reports. Read-only.
+ * What identifies a child to the parent's follower (diagnosis of LPT-2318): the Core's record of the terminal (`hc get`: its pid,
+ * its foreground process and the `herdr.pi`/`herdr.view`/`herdr.rpc` labels) next to the pid and session the App's inspect
+ * reports. For a GUI v2 pane the record's pid is the broker and the label's pid is the Pi RPC child. Read-only.
  */
-export async function ownershipProbe(w, child, caller) {
-  const out = { terminal: child.address };
+export async function identityProbe(w, child) {
   const record = await hc(w, ['get', child.address, '--json'], { allowFail: true });
-  const pick = value => (value && typeof value === 'object'
-    ? { state: value.state, pid: value.pid, foreground: value.foreground, 'herdr.pi': value.labels?.['herdr.pi'], 'herdr.view': value.labels?.['herdr.view'], 'herdr.rpc': value.labels?.['herdr.rpc'] }
-    : value);
-  out.hcGet = pick(record);
-  out.inspect = (({ pid, session, status, state, identityCurrent }) => ({ pid, session, status, state, identityCurrent }))(inspect(w, child.address));
-  const call = (method, params) => {
-    const reply = app(w, ['do', 'agent.ownership.rpc', JSON.stringify({ method, params })], { allowFail: true });
-    if (reply?.failure) throw Object.assign(new Error(reply.failure.message), { code: reply.failure.kind });
-    if (reply?.error) throw new Error(reply.error);
-    return reply?.value;
-  };
-  try { out.appTerminalGet = pick(call('terminal.get', { terminal: child.address })); } catch (error) { out.appTerminalGet = { error: String(error.message), code: error.code }; }
-  try {
-    const module = await import(pathToFileURL(join(w.agent, 'extensions', 'herdr-orchestration', 'ownership.mjs')).href);
-    const expected = { pid: out.inspect.pid, session: out.inspect.session };
-    out.ownershipRead = await module.ownership({ call: async (method, params) => call(method, params) }, { action: 'read', terminal: child.address, expected, caller });
-  } catch (error) { out.ownershipRead = { error: String(error.message), code: error.code }; }
-  return out;
+  const label = text => { try { return JSON.parse(text); } catch { return text; } };
+  const core = record && typeof record === 'object'
+    ? { state: record.state, pid: record.pid, foreground: record.foreground?.pid, foregroundArgv: record.foreground?.argv?.slice(0, 3),
+      pi: (({ pid, session, rpcOwner, rpcCapable }) => ({ pid, session, rpcOwner, rpcCapable }))(label(record.labels?.['herdr.pi']) ?? {}),
+      view: record.labels?.['herdr.view'], rpc: label(record.labels?.['herdr.rpc']) }
+    : record;
+  const seen = inspect(w, child.address);
+  return { terminal: child.address, core, inspect: { pid: seen.pid, session: seen.session, status: seen.status, identityCurrent: seen.identityCurrent } };
 }
 
 export { hc };
