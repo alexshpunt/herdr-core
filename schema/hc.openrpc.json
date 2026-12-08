@@ -3290,7 +3290,7 @@
       }
     },
     {
-      "description": "Linux kept root: end this launch's stabilization delay and allow exit fallback under an inherited committed input fence. Requires an armed exit fallback and the current root's PID and private launch scope. Does not release the raw input fence or bypass a new handoff.",
+      "description": "Linux kept root: end this launch's stabilization delay. On targets advertising exit_fallback_fenced_recovery, this also allows fallback under an inherited committed input fence. Requires an armed exit fallback and the current root's PID and private launch scope. Does not release the raw input fence or bypass a new handoff.",
       "errors": [
         {
           "code": -32000,
