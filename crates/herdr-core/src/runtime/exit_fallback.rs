@@ -139,6 +139,7 @@ impl Core {
         t.first_message = None;
         t.template = None;
         t.title.clear();
+        // The new root is a login shell, not a participant in the old handoff.
         t.input_fence = None;
         t.full_screen = false;
         t.win32_input = false;

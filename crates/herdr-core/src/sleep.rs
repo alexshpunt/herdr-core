@@ -462,7 +462,7 @@ impl Core {
                 .filter(|_| crate::platform::EXIT_FALLBACK_SUPPORTED)
                 .map(|(record, base)| record.plan(self, id, base, t, 0));
             self.save(&st);
-            proto::Spawn { argv, env, cwd, cols, rows, exit_fallback }
+            proto::Spawn { argv, env, cwd, cols, rows, exit_fallback, inherited_fence: false }
         };
         self.flush_saved().await?;
         let st = self.lock();

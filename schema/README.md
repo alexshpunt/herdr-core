@@ -81,7 +81,11 @@ the API. A broker can report for its own launch when its child is ready.
 An acknowledged call ends the fallback's stabilization delay for that launch,
 sets `recovery.stable_since_ms` if not already stable, and returns the terminal
 record. A repeat is safe. For an ordinary kept launch with an armed fallback,
-there is no visible change. The call does not release an input fence.
+there is no visible change. On holder-loss recovery, readiness also lets
+fallback run under the inherited committed input fence. A new prepare or
+commit still suppresses fallback. Readiness does not open raw PTY input.
+When Core installs the fallback shell as the new root, it clears the old
+fence along with the old recovery record, so the shell accepts fresh input.
 Readiness survives a Core restart but does not carry over to another launch.
 If the terminal still runs under an older holder, the call returns `unsupported`.
 

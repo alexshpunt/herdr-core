@@ -158,7 +158,7 @@ API clients can pass `size: {cols, rows}` (both positive) to `terminal.run`
 to size the pane before launch. The headless default is 200×120; viewers can
 still resize. `display: {fg, bg, cursor, cell}` (as in `terminal.attach`) answers
 color and cell-size queries even before a viewer attaches.
-On Linux, see `terminal.exit_fallback` and `terminal.recovery_ready` in `hc schema`.
+On Linux, `terminal.recovery_ready` lets a recovered root's exit fallback run under an inherited input fence without releasing raw PTY input. See `terminal.exit_fallback` and `terminal.recovery_ready` in `hc schema`.
 `exit_fallback_started` survives `keep`, Core restart and automatic shell respawn.
 A successful recovery launch, terminal restart or wake clears it.
 

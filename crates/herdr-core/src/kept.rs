@@ -198,6 +198,7 @@ impl Core {
             // A fallback shell is not the successor of a committed Pi handoff.
             t.input_fence = None;
         }
+        let inherited_fence = recovering && t.input_fence.is_some();
         let mut resume = crate::resume::Resume::new(&self.paths.state);
         let attempt = t
             .resume
@@ -239,7 +240,7 @@ impl Core {
                 let delay = if recovering { pass.stable_after_ms } else { 0 };
                 record.plan(self, id, pass.base_env.clone(), t, delay)
             });
-        let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows, exit_fallback };
+        let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows, exit_fallback, inherited_fence };
         let identity = t.identity.clone();
         if !pass.restore_screen {
             let _ = std::fs::remove_file(self.snapshot_path(id));

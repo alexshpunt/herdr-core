@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 mod common;
+#[path = "exit_fallback/fenced_recovery.rs"]
+mod fenced_recovery;
 
 use common::*;
 use serde_json::{Value, json};

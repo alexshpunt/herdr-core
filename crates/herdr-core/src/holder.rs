@@ -494,7 +494,7 @@ impl Holder {
                         input_ready: true,
                         pty,
                         cwd: spec.cwd,
-                        fallback: exit_fallback::Fallback::new(spec.exit_fallback, lease, pid),
+                        fallback: exit_fallback::Fallback::new(spec.exit_fallback, lease, pid, spec.inherited_fence),
                         root_exited: false,
                         cols: spec.cols,
                         rows: spec.rows,

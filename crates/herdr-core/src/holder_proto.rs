@@ -56,6 +56,9 @@ pub struct Spawn {
     pub rows: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_fallback: Option<FallbackPlan>,
+    /// A committed input fence inherited by a holder-loss recovery launch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherited_fence: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
