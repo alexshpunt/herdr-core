@@ -193,7 +193,7 @@ pub(super) async fn start(
         });
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
-        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows, exit_fallback };
+        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows, exit_fallback, inherited_fence: false };
         // Queue the snapshot before spawning; the next start kills any unrecorded spawn.
         core.save(&st);
         st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));

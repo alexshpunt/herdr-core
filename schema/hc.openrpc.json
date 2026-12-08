@@ -3290,7 +3290,7 @@
       }
     },
     {
-      "description": "Linux kept root: confirm that this launch is ready to exit without a recovery retry. Requires an armed exit fallback and the current root's PID and private launch scope. Does not release an input fence.",
+      "description": "Linux kept root: end this launch's stabilization delay. On targets advertising exit_fallback_fenced_recovery, this also allows fallback under an inherited committed input fence. Requires an armed exit fallback and the current root's PID and private launch scope. Does not release the raw input fence or bypass a new handoff.",
       "errors": [
         {
           "code": -32000,

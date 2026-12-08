@@ -29,6 +29,7 @@ struct Armed {
 enum Pause {
     Preparing { since: Instant, timeout: Duration },
     Committed,
+    Inherited,
 }
 
 impl Armed {
@@ -49,8 +50,8 @@ impl Armed {
 }
 
 impl Fallback {
-    pub(super) fn new(plan: Option<FallbackPlan>, lease: Option<PtyLease>, pid: u32) -> Self {
-        let mut fallback = Self::default();
+    pub(super) fn new(plan: Option<FallbackPlan>, lease: Option<PtyLease>, pid: u32, inherited_fence: bool) -> Self {
+        let mut fallback = Self { pause: inherited_fence.then_some(Pause::Inherited), ..Self::default() };
         if let Some(plan) = plan {
             fallback.arm(plan, lease.expect("armed terminal has a PTY lease"), pid);
         }
@@ -58,7 +59,7 @@ impl Fallback {
     }
 
     fn arm(&mut self, plan: FallbackPlan, lease: PtyLease, pid: u32) {
-        if plan.paused {
+        if plan.paused && self.pause.is_none() {
             self.pause = Some(Pause::Committed);
         }
         let mut armed = Armed {
@@ -96,14 +97,16 @@ impl Fallback {
     /// Check suppression at exit, not after the output drain (a prepare
     /// timeout or recovery delay may elapse while the old bytes are queued).
     pub(super) fn root_exited(&mut self, at: Instant) -> bool {
-        let paused = match self.pause {
-            Some(Pause::Preparing { since, timeout }) => at.duration_since(since) < timeout,
-            Some(Pause::Committed) => true,
-            None => false,
-        };
         if self.ready.is_some_and(|(ready, _)| ready > at) {
             self.ready = None;
         }
+        let paused = match self.pause {
+            Some(Pause::Preparing { since, timeout }) => at.duration_since(since) < timeout,
+            Some(Pause::Committed) => true,
+            // Readiness belongs to this launch, not to the root that committed the fence.
+            Some(Pause::Inherited) => self.ready.is_none(),
+            None => false,
+        };
         let Some(armed) = &mut self.armed else { return false };
         let too_early =
             self.ready.is_none() && at.duration_since(armed.since) < Duration::from_millis(armed.plan.delay_ms);
@@ -185,6 +188,7 @@ impl Term {
         self.pid = child.id();
         self.cwd = cwd;
         self.root_exited = false;
+        self.fallback.pause = None;
         self.fallback.ready = None;
         self.processes.clear();
         Ok(Some(child))

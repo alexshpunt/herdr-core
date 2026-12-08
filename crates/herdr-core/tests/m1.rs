@@ -799,7 +799,8 @@ fn raw_hello_mode(socket: &std::path::Path, tail_offsets: bool) -> (std::os::uni
 fn raw_spawn(core: &mut std::os::unix::net::UnixStream, id: u32, argv: &[&str]) {
     let env = [("PATH".to_string(), std::env::var("PATH").unwrap())].into();
     let argv = argv.iter().map(|a| a.to_string()).collect();
-    let spawn = proto::Spawn { argv, env, cwd: "/".into(), cols: 80, rows: 24, exit_fallback: None };
+    let spawn =
+        proto::Spawn { argv, env, cwd: "/".into(), cols: 80, rows: 24, exit_fallback: None, inherited_fence: false };
     raw_send(core, proto::json_frame(proto::SPAWN, id, &spawn));
 }
 

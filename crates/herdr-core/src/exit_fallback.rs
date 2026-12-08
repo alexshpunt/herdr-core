@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const FEATURE: &str = "exit_fallback";
 pub(crate) const READY_FEATURE: &str = "exit_fallback_ready";
+pub(crate) const FENCED_RECOVERY_FEATURE: &str = "exit_fallback_fenced_recovery";
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

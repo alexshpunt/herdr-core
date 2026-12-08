@@ -26,6 +26,20 @@ fn a_machine_is_added_renamed_kept_and_forgotten() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn a_linux_target_advertises_fenced_recovery_locally_and_through_ssh() {
+    let remote = Session::new();
+    let mut local = Session::new();
+    local.env.push(fake_ssh(&local, &[("rohan", &remote)]));
+    local.json(&["machine", "add", "can@rohan"]);
+    let hello = local.connect().call(1, "hello", json!({}));
+    assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("exit_fallback_fenced_recovery")));
+    wait_until("Linux remote is connected", || local.json(&["machine", "ls"])["machines"][0]["state"] == "connected");
+    let machines = local.json(&["machine", "ls"]);
+    assert!(machines["machines"][0]["features"].as_array().unwrap().contains(&json!("exit_fallback_fenced_recovery")));
+}
+
+#[test]
 fn long_host_labels_get_short_names_and_numbered_collisions() {
     let first = Session::new();
     let second = Session::new();
