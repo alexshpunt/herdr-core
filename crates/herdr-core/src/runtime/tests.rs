@@ -83,6 +83,7 @@ async fn wake_returns_the_spawn_acknowledgement_even_if_exit_is_already_recorded
             instance: "fake".into(),
             current: true,
             exit_fallback: false,
+            exit_fallback_ready: false,
             bye,
             bye_rx: None,
         });
@@ -143,6 +144,7 @@ async fn image_streams_share_one_timer_task_and_keep_the_latest_deadline() {
             instance: "fake".into(),
             current: true,
             exit_fallback: false,
+            exit_fallback_ready: false,
             bye,
             bye_rx: None,
         });
@@ -265,6 +267,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             instance: "fake".into(),
             current: true,
             exit_fallback: false,
+            exit_fallback_ready: false,
             bye: bye.clone(),
             bye_rx: Some(done),
         });
@@ -318,6 +321,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             instance: "fake".into(),
             current: true,
             exit_fallback: false,
+            exit_fallback_ready: false,
             bye,
             bye_rx: None,
         });
@@ -329,6 +333,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
             login_session: None,
             draining: false,
             exit_fallback: false,
+            exit_fallback_ready: false,
             previous: "handover".into(),
             terminals: vec![proto::HeldTerminal {
                 id,
@@ -340,6 +345,7 @@ async fn handover_carries_held_replies_and_answers_including_final_holder_output
                 saved_offset: 0,
                 exit_fallback: None,
                 exit_fallback_started: None,
+                ready_ms: None,
             }],
         };
         successor.adopt(&mut st, &welcome, HashMap::new());
@@ -376,6 +382,7 @@ async fn keys_pressed_during_a_paste_follow_its_submit() {
             instance: "fake".into(),
             current: true,
             exit_fallback: false,
+            exit_fallback_ready: false,
             bye,
             bye_rx: None,
         });
@@ -789,6 +796,7 @@ fn a_new_holder_of_another_build_reports_both_identities() {
             login_session: None,
             draining: false,
             exit_fallback: false,
+            exit_fallback_ready: false,
             previous: "none".into(),
             terminals: vec![],
         };
@@ -838,6 +846,7 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         saved_offset: 0,
         exit_fallback: None,
         exit_fallback_started: None,
+        ready_ms: None,
     };
     let welcome = proto::Welcome {
         version: proto::VERSION,
@@ -847,6 +856,7 @@ fn on_fake_holder(root: &std::path::Path, answers: &[&str]) -> (Arc<Core>, u32, 
         login_session: None,
         draining: false,
         exit_fallback: false,
+        exit_fallback_ready: false,
         previous: "crash".into(),
         terminals: vec![held],
     };
@@ -1049,6 +1059,7 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
         login_session: None,
         draining: false,
         exit_fallback: false,
+        exit_fallback_ready: false,
         previous: "crash".into(),
         terminals: vec![proto::HeldTerminal {
             id,
@@ -1060,6 +1071,7 @@ fn status_events_on_crash_adoption(tail: &[u8]) -> Vec<Value> {
             saved_offset: 0,
             exit_fallback: None,
             exit_fallback_started: None,
+            ready_ms: None,
         }],
     };
     {

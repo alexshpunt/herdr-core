@@ -78,6 +78,7 @@ pub struct FallbackControl {
 pub enum FallbackAction {
     Set(Option<FallbackPlan>),
     Refresh,
+    Ready,
     Pause(Option<u64>),
     Unpause,
     AcceptInput,
@@ -87,6 +88,8 @@ pub enum FallbackAction {
 pub struct FallbackReply {
     pub request: String,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -146,6 +149,8 @@ pub struct Welcome {
     pub terminals: Vec<HeldTerminal>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exit_fallback: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exit_fallback_ready: bool,
 }
 
 /// One terminal the holder runs; a `TAIL` frame with its recent output follows the welcome.
@@ -166,6 +171,8 @@ pub struct HeldTerminal {
     pub exit_fallback: Option<crate::exit_fallback::Record>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_fallback_started: Option<FallbackStarted>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]

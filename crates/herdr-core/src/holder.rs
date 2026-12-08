@@ -282,6 +282,7 @@ impl Holder {
                 draining: self.draining.load(std::sync::atomic::Ordering::SeqCst),
                 previous: st.previous.into(),
                 exit_fallback: platform::EXIT_FALLBACK_SUPPORTED,
+                exit_fallback_ready: platform::EXIT_FALLBACK_SUPPORTED,
                 terminals: ids
                     .iter()
                     .map(|id| {
@@ -296,6 +297,7 @@ impl Holder {
                             saved_offset: t.saved_offset,
                             exit_fallback: t.fallback.record(),
                             exit_fallback_started: t.fallback.started.clone(),
+                            ready_ms: t.fallback.ready_ms(),
                         }
                     })
                     .collect(),

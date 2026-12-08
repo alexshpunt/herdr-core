@@ -61,3 +61,39 @@ pub(super) async fn terminal_exit_fallback(core: Ctx<'_>, p: Params) -> Result<P
     core.flush_saved().await?;
     record(core, id).map(Public)
 }
+
+#[derive(Deserialize, JsonSchema)]
+pub(super) struct ReadyParams {
+    /// Terminal address from HC_TERMINAL_ID.
+    terminal: String,
+    /// PID of the current root process, not a child of that process.
+    pid: u32,
+    /// Private launch token from HC_SCOPE.
+    scope: String,
+}
+
+pub(super) async fn terminal_recovery_ready(core: Ctx<'_>, p: ReadyParams) -> Result<Public, RpcError> {
+    if !crate::platform::EXIT_FALLBACK_SUPPORTED {
+        return Err(RpcError::new("unsupported", "recovery readiness needs a Linux holder", ""));
+    }
+    let id = resolve(core, &p.terminal)?;
+    let reply = {
+        let mut st = core.lock();
+        super::not_stopping(&st)?;
+        let t = st.reg.terminals.get(&id).ok_or_else(|| RpcError::new("not_found", "terminal removed", ""))?;
+        if !t.is_live()
+            || !t.keep
+            || t.check_program().is_err()
+            || t.sleeping
+            || st.killing.contains(&id)
+            || t.pid != Some(p.pid)
+            || t.scope.as_deref() != Some(&p.scope)
+        {
+            return Err(RpcError::invalid_params("the PID and scope must name the live kept root"));
+        }
+        st.request_fallback(id, p.pid, FallbackAction::Ready)?
+    };
+    crate::runtime::await_fallback(reply).await?;
+    core.flush_saved().await?;
+    record(core, id).map(Public)
+}

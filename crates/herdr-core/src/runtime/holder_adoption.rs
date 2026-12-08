@@ -143,6 +143,10 @@ impl Core {
             if spawning {
                 self.spawn_result(st, instance, id, Ok(h.pid));
             }
+            if let Some(at) = h.ready_ms {
+                // The holder may have applied readiness just before the old core went away.
+                self.recovery_stable(st, id, at);
+            }
             match h.exit {
                 Some(exit) => exited.push((id, exit)),
                 None if !exact => nudge.push((id, h.cols, h.rows)),

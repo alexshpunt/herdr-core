@@ -1391,7 +1391,7 @@
                 "type": "null"
               }
             ],
-            "description": "The previous root's exit, if this root is its replacement shell."
+            "description": "The previous root's exit. Survives keep policy changes and automatic shell respawn.\nA successful recovery launch, explicit restart or wake clears it."
           },
           "finished_ms": {
             "format": "uint64",
@@ -2067,7 +2067,7 @@
                 "type": "null"
               }
             ],
-            "description": "The previous root's exit, if this root is its replacement shell."
+            "description": "The previous root's exit. Survives keep policy changes and automatic shell respawn.\nA successful recovery launch, explicit restart or wake clears it."
           },
           "finished_ms": {
             "format": "uint64",
@@ -3278,6 +3278,85 @@
           "name": "terminal",
           "required": true,
           "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
+        }
+      }
+    },
+    {
+      "description": "Linux kept root: confirm that this launch is ready to exit without a recovery retry. Requires an armed exit fallback and the current root's PID and private launch scope. Does not release an input fence.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unsupported"
+          },
+          "message": "unsupported"
+        }
+      ],
+      "name": "terminal.recovery_ready",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "PID of the current root process, not a child of that process.",
+          "name": "pid",
+          "required": true,
+          "schema": {
+            "description": "PID of the current root process, not a child of that process.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        {
+          "description": "Private launch token from HC_SCOPE.",
+          "name": "scope",
+          "required": true,
+          "schema": {
+            "description": "Private launch token from HC_SCOPE.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Terminal address from HC_TERMINAL_ID.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "Terminal address from HC_TERMINAL_ID.",
             "type": "string"
           }
         }

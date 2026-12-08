@@ -144,6 +144,7 @@ pub struct Link {
     /// Same build as this core: new terminals go here.
     pub current: bool,
     pub(crate) exit_fallback: bool,
+    exit_fallback_ready: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
@@ -560,6 +561,7 @@ impl Core {
             instance: welcome.instance.clone(),
             current,
             exit_fallback: welcome.exit_fallback,
+            exit_fallback_ready: welcome.exit_fallback_ready,
             bye,
             bye_rx: Some(bye_rx),
         };
@@ -783,6 +785,7 @@ impl Core {
                     t.activity_ms = now_ms();
                     t.reason = None;
                     t.recovery_woke();
+                    t.exit_fallback_started = None;
                     let wake_attempt_id = t.wake_attempt_id.take();
                     let started = t.clone();
                     self.emit(st, "woke", id, serde_json::json!({"pid": pid, "wake_attempt_id": wake_attempt_id}));
@@ -825,6 +828,10 @@ impl Core {
                 t.reason = None;
                 t.exit_code = None;
                 t.signal = None;
+                // Only a confirmed recovery launch supersedes the fallback shell's history.
+                if t.recovering {
+                    t.exit_fallback_started = None;
+                }
                 let created = t.clone();
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);

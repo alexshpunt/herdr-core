@@ -42,9 +42,13 @@ pub struct Terminal {
     /// Linux only: replace this kept root's next unexpected exit with a shell on the same PTY.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_fallback: Option<crate::exit_fallback::Record>,
-    /// The previous root's exit, if this root is its replacement shell.
+    /// The previous root's exit. Survives keep policy changes and automatic shell respawn.
+    /// A successful recovery launch, explicit restart or wake clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_fallback_started: Option<crate::exit_fallback::Started>,
+    /// Rejects input queued before a same-PTY switch, independently of the public exit fact.
+    #[serde(skip)]
+    pub(crate) fallback_epoch: u64,
     /// What runs again in place of a shell after a loss, and how its attempts stand (set with `keep` or `run`;
     /// opaque to the core). Never consumed by a relaunch: cleared by an exit after the program was stable,
     /// `keep` with no command, `--off` or a kill. Its `command` is also shown as `recover`.
@@ -373,6 +377,7 @@ impl Registry {
                 keep: new.keep,
                 exit_fallback: None,
                 exit_fallback_started: None,
+                fallback_epoch: 0,
                 recovery: None,
                 recovery_rev: 0,
                 legacy_recover: None,

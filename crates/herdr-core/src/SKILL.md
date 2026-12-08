@@ -154,13 +154,13 @@ or receiving a `missed` notification.
 
 ## Run programs
 
-API clients that already know a terminal's pane size can pass `size: {cols, rows}`
-to `terminal.run` (both positive). It applies before the program starts. Omit it
-for the unchanged configured headless size (default 200×120); later viewers
-still resize the terminal normally. `display: {fg, bg, cursor, cell}` (as in
-`terminal.attach`) likewise answers the program's color and cell-size queries
-from its start, before any viewer attaches.
-For same-PTY shell replacement on Linux, see `terminal.exit_fallback` in `hc schema`.
+API clients can pass `size: {cols, rows}` (both positive) to `terminal.run`
+to size the pane before launch. The headless default is 200×120; viewers can
+still resize. `display: {fg, bg, cursor, cell}` (as in `terminal.attach`) answers
+color and cell-size queries even before a viewer attaches.
+On Linux, see `terminal.exit_fallback` and `terminal.recovery_ready` in `hc schema`.
+`exit_fallback_started` survives `keep`, Core restart and automatic shell respawn.
+A successful recovery launch, terminal restart or wake clears it.
 
 ```sh
 hc run cargo test                  # wait, stream output, return its exit code

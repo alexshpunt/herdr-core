@@ -66,7 +66,24 @@ exec alone does not consume the record.
 The shell's start clears the old recovery command and status. Attached
 viewers stay open. The `exit_fallback_started` event carries the new terminal
 record and the old exit status. On reconnect, the same-named terminal field
-identifies the replacement and its previous PID.
+identifies the old exit and its previous PID. Changing or forgetting a recovery
+policy with `terminal.keep` leaves the fact in place. Core restart and
+automatic shell respawn after holder loss also preserve it. A successful
+recovery-command launch, explicit restart or wake clears it.
+
+A Linux target with `exit_fallback_ready` also accepts
+`terminal.recovery_ready {terminal, pid, scope}`. Call it once the recovered
+application is initialized and can safely fall back on exit. Use `HC_TERMINAL_ID`
+and `HC_SCOPE` from its launch environment and the root PID from `terminal.get`
+(or your own PID if you are the root). Core does not expose the scope through
+the API. A broker can report for its own launch when its child is ready.
+
+An acknowledged call ends the fallback's stabilization delay for that launch,
+sets `recovery.stable_since_ms` if not already stable, and returns the terminal
+record. A repeat is safe. For an ordinary kept launch with an armed fallback,
+there is no visible change. The call does not release an input fence.
+Readiness survives a Core restart but does not carry over to another launch.
+If the terminal still runs under an older holder, the call returns `unsupported`.
 
 ## Framed mode
 
@@ -190,19 +207,19 @@ Each event's `data`, and how to apply it to a snapshot:
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
-| `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
+| `restarted` | the whole `Terminal` record | replace it; reattach to the relaunched terminal |
 | `exit_fallback` | `{exit_fallback}`, null when disarmed | set or drop the exit policy |
 | `exit_fallback_started` | `{record, exit}`, where `record` is the new live `Terminal` and `exit` has the old root's `code` and `signal` | replace the record; keep the existing streams |
-| `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null |
+| `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null; leave `exit_fallback_started` unchanged |
 | `recovery.armed` | `{revision, command, folder, env_keys, state, attempts, ...}`: the record was set or changed (key names of `env`, never values) | set `recovery` (and `recover` = `command`); `terminal.get` has the values |
 | `recovery.cleared` | `{reason, revision}`: `keep_off`, `forgotten`, `killed` or `exited` | drop `recovery` and `recover` |
 | `recovery.attempt` | `{attempt, command, folder, env_keys, state, ...}`: a relaunch is about to start | set `recovery.state: "launching"` |
 | `recovery.running` | `{state, attempts, ...}`: the relaunched program started | set `recovery.state: "running"` |
-| `recovery.stable` | `{stable_since_ms, ...}`: it stayed up for `stable_after`; failed attempts are forgotten | set `recovery.state`, `attempts: 0`, `stable_since_ms`, `error: null` |
+| `recovery.stable` | `{stable_since_ms, ...}`: it stayed up for `stable_after` or reported readiness; failed attempts are forgotten | set `recovery.state`, `attempts: 0`, `stable_since_ms`, `error: null` |
 | `recovery.failed` | `{attempt, error: {kind, message, exit_code, signal, ms}, state, attempts, next_attempt_ms}`: an attempt failed | set `recovery.error`, `state` (`backoff`, then `failed` after `failed_after` in a row), `attempts` and `next_attempt_ms` |
 | `slept` | `{at}` | set `state: "asleep"` and `slept_at: at`, clear `pid`, `reason` and `wake_attempt_id`, and drop `foreground` |
 | `waking` | `{wake_attempt_id}` | set `state: "waking"` and `wake_attempt_id`, and clear `wake_error` |
-| `woke` | `{pid, wake_attempt_id}` | set `state: "live"` and `pid` (null if omitted), clear `reason`, `wake_error` and `wake_attempt_id`, and reattach |
+| `woke` | `{pid, wake_attempt_id}` | set `state: "live"` and `pid` (null if omitted), clear `reason`, `wake_error`, `wake_attempt_id` and `exit_fallback_started`, and reattach |
 | `wake_failed` | `{reason, wake_attempt_id}` | set `state: "asleep"`, `wake_error: reason` and `wake_attempt_id`, and clear `pid` |
 | `sleep_options` | `{sleep_after, effective_sleep_after, sleep_after_source, hold}` | set all four; also sent when the machine default changes the terminal's effective timeout |
 | `finished` | `{reason, exit_code, signal, finished_ms}` | set `state: "finished"` and these, and drop `foreground`; status is cleared just before (a `status` event) |

@@ -34,6 +34,7 @@ fn running(core: &Core) -> (u32, mpsc::Receiver<Vec<u8>>) {
         instance: "fixture".into(),
         current: true,
         exit_fallback: false,
+        exit_fallback_ready: false,
         bye,
         bye_rx: None,
     });

@@ -587,6 +587,9 @@ fn exit_fallback_is_not_advertised_or_silently_ignored_on_windows() {
     };
     let hello = call("hello", json!({}));
     assert!(!hello["result"]["features"].as_array().unwrap().iter().any(|f| f == "exit_fallback"));
+    assert!(!hello["result"]["features"].as_array().unwrap().iter().any(|f| f == "exit_fallback_ready"));
+    let ready = call("terminal.recovery_ready", json!({"terminal": "t1", "pid": 1, "scope": "fixture"}));
+    assert_eq!(ready["error"]["data"]["kind"], "unsupported", "{ready}");
     let reply = call(
         "terminal.run",
         json!({
