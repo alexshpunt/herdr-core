@@ -204,6 +204,13 @@ impl Core {
                             }
                             prev = new;
                         }
+                        Some("exit_fallback_started") => {
+                            let mut r = result(true, "exit", Some(None));
+                            let exit = &event["data"]["exit"];
+                            r.exit_code = exit["code"].as_i64().map(|code| code as i32);
+                            r.signal = exit["signal"].as_i64().map(|signal| signal as i32);
+                            return r;
+                        }
                         Some("finished") | Some("lost") | Some("removed") => {
                             // With --rm the record may already be gone: the event says how it ended.
                             let mut r = result(true, "exit", Some(None));

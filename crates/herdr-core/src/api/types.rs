@@ -357,6 +357,10 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "recover", alias = "recovery")]
     pub recovery: Option<Box<RecoveryParams>>,
+    /// Linux only (needs `keep`): start this shell on the same PTY when the root exits unexpectedly.
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_fallback: Option<crate::exit_fallback::Record>,
     /// Then wait until it is not working, like `terminal.wait`, and return its
     /// output (the CLI waits unless --bg).
     #[arg(skip)]

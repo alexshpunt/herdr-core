@@ -231,6 +231,12 @@
       "Empty": {
         "type": "object"
       },
+      "EnvPolicy": {
+        "enum": [
+          "login"
+        ],
+        "type": "string"
+      },
       "EventStats": {
         "properties": {
           "bytes": {
@@ -327,6 +333,25 @@
         "required": [
           "channel"
         ],
+        "type": "object"
+      },
+      "Exit": {
+        "properties": {
+          "code": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "signal": {
+            "format": "int32",
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
         "type": "object"
       },
       "FileReadResult": {
@@ -823,6 +848,13 @@
       "MachineView": {
         "description": "A machine as `machine ls` and `ls` show it: its profile and its line now.",
         "properties": {
+          "features": {
+            "description": "Capabilities from the live hello, empty while disconnected.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "host": {
             "description": "What that core calls itself (its hostname).",
             "type": "string"
@@ -902,7 +934,8 @@
           "id",
           "host",
           "version",
-          "state"
+          "state",
+          "features"
         ],
         "type": "object"
       },
@@ -1069,6 +1102,27 @@
           "text",
           "complete",
           "how"
+        ],
+        "type": "object"
+      },
+      "Record": {
+        "additionalProperties": false,
+        "properties": {
+          "argv": {
+            "description": "Shell argv as executed on the target machine, including the interactive/login options it supports.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "env_policy": {
+            "$ref": "#/components/schemas/EnvPolicy",
+            "description": "Use the core's base terminal environment; let the login shell source startup files."
+          }
+        },
+        "required": [
+          "argv",
+          "env_policy"
         ],
         "type": "object"
       },
@@ -1316,6 +1370,28 @@
               "integer",
               "null"
             ]
+          },
+          "exit_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Record"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linux only: replace this kept root's next unexpected exit with a shell on the same PTY."
+          },
+          "exit_fallback_started": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Started"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The previous root's exit, if this root is its replacement shell."
           },
           "finished_ms": {
             "format": "uint64",
@@ -1648,6 +1724,23 @@
         ],
         "type": "object"
       },
+      "Started": {
+        "properties": {
+          "exit": {
+            "$ref": "#/components/schemas/Exit"
+          },
+          "previous_pid": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "previous_pid",
+          "exit"
+        ],
+        "type": "object"
+      },
       "StatsResult": {
         "properties": {
           "enabled": {
@@ -1954,6 +2047,28 @@
               "null"
             ]
           },
+          "exit_fallback": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Record"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linux only: replace this kept root's next unexpected exit with a shell on the same PTY."
+          },
+          "exit_fallback_started": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Started"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The previous root's exit, if this root is its replacement shell."
+          },
           "finished_ms": {
             "format": "uint64",
             "minimum": 0,
@@ -2225,6 +2340,8 @@
           "argv",
           "cwd",
           "keep",
+          "exit_fallback",
+          "exit_fallback_started",
           "recovery",
           "state",
           "slept_at",
@@ -2691,6 +2808,13 @@
             "kind": "config"
           },
           "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unsupported"
+          },
+          "message": "unsupported"
         }
       ],
       "name": "terminal.run",
@@ -2770,6 +2894,22 @@
             "default": {},
             "description": "Override the core's environment and terminal identity. Omit terminal\nidentity variables to use the core's defaults.",
             "type": "object"
+          }
+        },
+        {
+          "description": "Linux only (needs `keep`): start this shell on the same PTY when the root exits unexpectedly.",
+          "name": "exit_fallback",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Record"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Linux only (needs `keep`): start this shell on the same PTY when the root exits unexpectedly."
           }
         },
         {
@@ -3065,6 +3205,87 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GetResult"
+        }
+      }
+    },
+    {
+      "description": "Linux kept root: set the same-PTY exit fallback, clear it with null, or omit the field to refresh the root's current folder before exiting.",
+      "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "machine_unknown"
+          },
+          "message": "machine_unknown"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unsupported"
+          },
+          "message": "unsupported"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "asleep"
+          },
+          "message": "asleep"
+        }
+      ],
+      "name": "terminal.exit_fallback",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Shell policy to arm, null to disarm, absent to sample the live root's cwd.",
+          "name": "exit_fallback",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Record"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Shell policy to arm, null to disarm, absent to sample the live root's cwd."
+          }
+        },
+        {
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/Terminal"
         }
       }
     },

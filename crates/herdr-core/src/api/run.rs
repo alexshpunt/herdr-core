@@ -94,6 +94,9 @@ pub(super) async fn start(
     template: Option<crate::templates::Template>,
 ) -> Result<Terminal, RpcError> {
     not_stopping(&core.lock())?;
+    if let Some(fallback) = &p.exit_fallback {
+        fallback.validate(p.keep)?;
+    }
     if let Some(recovery) = &p.recovery {
         if !p.keep {
             return Err(RpcError::invalid_params("a recovery command needs keep"));
@@ -118,7 +121,9 @@ pub(super) async fn start(
     // A caller on another machine has no folder here: home, then.
     let from_afar = p.caller.as_deref().is_some_and(|c| c.contains('/'));
     let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
-    let env = child_env(crate::platform::program_env().await, p.env.clone());
+    let base = crate::platform::program_env().await;
+    let fallback_env = p.exit_fallback.as_ref().map(|_| base.clone());
+    let env = child_env(base, p.env.clone());
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
     let parent = match (&p.parent, &p.caller) {
@@ -181,9 +186,14 @@ pub(super) async fn start(
             terminal.arm_recovery(recovery.command, recovery.folder, recovery.env);
         }
         terminal.holder = Some(instance);
+        let exit_fallback = p.exit_fallback.zip(fallback_env).map(|(record, base)| {
+            let plan = record.plan(core, id, base, terminal, 0);
+            terminal.exit_fallback = Some(record);
+            plan
+        });
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
-        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows };
+        let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows, exit_fallback };
         // Queue the snapshot before spawning; the next start kills any unrecorded spawn.
         core.save(&st);
         st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));

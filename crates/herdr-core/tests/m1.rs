@@ -653,7 +653,11 @@ fn a_replaced_cores_late_goodbye_does_not_end_the_new_one() {
         std::thread::sleep(Duration::from_millis(10));
         raw_send(
             &mut new,
-            proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION, tail_offsets: true }),
+            proto::json_frame(
+                proto::HELLO,
+                0,
+                &proto::Hello { version: proto::VERSION, tail_offsets: true, exit_fallback: false },
+            ),
         );
         // Fails when the holder already cut the old core off: then there is nothing to read late.
         let goodbye = proto::json_frame(proto::GOODBYE, 0, &proto::Goodbye::Handover);
@@ -778,7 +782,11 @@ fn raw_hello_mode(socket: &std::path::Path, tail_offsets: bool) -> (std::os::uni
     let mut core = std::os::unix::net::UnixStream::connect(socket).unwrap();
     core.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
     let hello = if tail_offsets {
-        proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION, tail_offsets })
+        proto::json_frame(
+            proto::HELLO,
+            0,
+            &proto::Hello { version: proto::VERSION, tail_offsets, exit_fallback: false },
+        )
     } else {
         proto::json_frame(proto::HELLO, 0, &serde_json::json!({ "version": proto::VERSION }))
     };
@@ -791,7 +799,7 @@ fn raw_hello_mode(socket: &std::path::Path, tail_offsets: bool) -> (std::os::uni
 fn raw_spawn(core: &mut std::os::unix::net::UnixStream, id: u32, argv: &[&str]) {
     let env = [("PATH".to_string(), std::env::var("PATH").unwrap())].into();
     let argv = argv.iter().map(|a| a.to_string()).collect();
-    let spawn = proto::Spawn { argv, env, cwd: "/".into(), cols: 80, rows: 24 };
+    let spawn = proto::Spawn { argv, env, cwd: "/".into(), cols: 80, rows: 24, exit_fallback: None };
     raw_send(core, proto::json_frame(proto::SPAWN, id, &spawn));
 }
 

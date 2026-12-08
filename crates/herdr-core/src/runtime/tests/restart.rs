@@ -28,7 +28,15 @@ fn running(core: &Core) -> (u32, mpsc::Receiver<Vec<u8>>) {
     t.program_started_ms = Some(0);
     t.paste_gap_ms = Some(30_000);
     st.screens.insert(id, Screen::new(80, 24, 1 << 20));
-    st.holders.push(Link { writer, pid: 0, instance: "fixture".into(), current: true, bye, bye_rx: None });
+    st.holders.push(Link {
+        writer,
+        pid: 0,
+        instance: "fixture".into(),
+        current: true,
+        exit_fallback: false,
+        bye,
+        bye_rx: None,
+    });
     (id, frames)
 }
 

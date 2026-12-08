@@ -600,16 +600,20 @@ mod tests {
 /// its pid, and so its group id, can't go to another process.
 pub async fn exited(child: &mut tokio::process::Child) {
     let Some(pid) = child.id() else { return };
-    let _ = tokio::task::spawn_blocking(move || {
-        loop {
-            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let done = unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) } == 0;
-            if done || io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-                return;
-            }
+    let _ = tokio::task::spawn_blocking(move || wait_until_exited(pid)).await;
+}
+
+fn wait_until_exited(pid: u32) -> io::Result<()> {
+    loop {
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        if unsafe { libc::waitid(libc::P_PID, pid, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT) } == 0 {
+            return Ok(());
         }
-    })
-    .await;
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
 }
 
 /// An exec starts its own process group.
@@ -794,6 +798,8 @@ pub struct Pty {
     master: File,
     stop: Stream,
     _stop_sender: Stream,
+    #[cfg(target_os = "linux")]
+    initial_mode: libc::termios,
     signaled_foreground: AtomicI32,
 }
 
@@ -857,15 +863,19 @@ impl Write for PtyIo {
 
 pub type Process = Child;
 
-/// Starts `argv` on a new terminal of `cols`x`rows`.
-pub fn spawn_pty(
+/// Starts `argv` on a new terminal of `cols`x`rows`. An armed terminal
+/// keeps a slave reference before the first root can possibly exit.
+pub(crate) fn spawn_pty(
     argv: &[String],
     env: &std::collections::BTreeMap<String, String>,
     cwd: &str,
     cols: u16,
     rows: u16,
-) -> io::Result<(Pty, Process)> {
-    let program = argv.first().ok_or_else(|| io::Error::other("empty argv"))?;
+    pin_slave: bool,
+) -> io::Result<(Pty, Process, Option<super::PtyLease>)> {
+    if pin_slave && !super::EXIT_FALLBACK_SUPPORTED {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
     if unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &raw mut size) } != 0
@@ -881,6 +891,32 @@ pub fn spawn_pty(
         return Err(io::Error::last_os_error());
     }
     let (stop, stop_sender) = Stream::pair()?;
+    #[cfg(target_os = "linux")]
+    let initial_mode = super::PtyLease::initial_mode(&slave)?;
+    #[cfg(target_os = "linux")]
+    let lease = if pin_slave { Some(super::PtyLease::new(slave.try_clone()?, initial_mode)) } else { None };
+    #[cfg(not(target_os = "linux"))]
+    let lease = None;
+
+    let child = spawn_on_slave(argv, env, Path::new(cwd), slave)?;
+    let pty = Pty {
+        master,
+        stop,
+        _stop_sender: stop_sender,
+        #[cfg(target_os = "linux")]
+        initial_mode,
+        signaled_foreground: AtomicI32::new(0),
+    };
+    Ok((pty, child, lease))
+}
+
+pub(super) fn spawn_on_slave(
+    argv: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    cwd: &Path,
+    slave: File,
+) -> io::Result<Process> {
+    let program = argv.first().ok_or_else(|| io::Error::other("empty argv"))?;
     let mut cmd = Command::new(program);
     cmd.args(&argv[1..])
         .env_clear()
@@ -897,8 +933,7 @@ pub fn spawn_pty(
             Ok(())
         });
     }
-    let child = cmd.spawn()?;
-    Ok((Pty { master, stop, _stop_sender: stop_sender, signaled_foreground: AtomicI32::new(0) }, child))
+    cmd.spawn()
 }
 
 fn same_session(pgid: i32, sid: i32) -> bool {
@@ -906,13 +941,24 @@ fn same_session(pgid: i32, sid: i32) -> bool {
 }
 
 impl Pty {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn pin_slave(&self) -> io::Result<super::PtyLease> {
+        super::PtyLease::open(&self.master, self.initial_mode)
+    }
+
     /// Its output, read until the slave closes or this PTY is released.
     pub fn reader(&self) -> io::Result<PtyIo> {
         Ok(PtyIo { master: self.master.try_clone()?, stop: self.stop.try_clone()? })
     }
 
-    pub fn writer(&self) -> io::Result<PtyIo> {
-        self.reader()
+    pub(crate) fn writer(&self) -> io::Result<(PtyIo, Option<Stream>)> {
+        if !super::EXIT_FALLBACK_SUPPORTED {
+            return Ok((self.reader()?, None));
+        }
+        // On Linux the writer can be retired without interrupting the reader
+        // or closing the master when ownership changes.
+        let (stop, sender) = Stream::pair()?;
+        Ok((PtyIo { master: self.master.try_clone()?, stop }, Some(sender)))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -991,8 +1037,10 @@ impl Pty {
     }
 }
 
-/// Waits for it to end: (exit code, signal).
-pub fn wait(child: &mut Process) -> io::Result<(Option<i32>, Option<i32>)> {
+/// Lets the holder stop signaling this PID before reaping makes it reusable.
+pub(crate) fn wait(child: &mut Process, exited: impl FnOnce()) -> io::Result<(Option<i32>, Option<i32>)> {
+    wait_until_exited(child.id())?;
+    exited();
     loop {
         match child.wait() {
             Ok(status) => return Ok((status.code(), status.signal())),
@@ -1009,7 +1057,7 @@ mod process_identity_tests {
     #[test]
     fn a_shell_wrapper_and_its_child_share_the_foreground_group() {
         let args = vec!["/bin/sh".to_owned(), "-c".to_owned(), "/bin/sleep 30 & echo $!; wait".to_owned()];
-        let (pty, mut shell) = spawn_pty(&args, &Default::default(), "/", 80, 24).unwrap();
+        let (pty, mut shell, _) = spawn_pty(&args, &Default::default(), "/", 80, 24, false).unwrap();
         let mut output = [0u8; 64];
         let size = pty.reader().unwrap().read(&mut output).unwrap();
         let child_pid: i32 = std::str::from_utf8(&output[..size]).unwrap().trim().parse().unwrap();
@@ -1024,7 +1072,7 @@ mod process_identity_tests {
     #[test]
     fn tracks_a_real_process_lifetime_and_its_foreground_terminal() {
         let args = vec!["/bin/sh".to_owned(), "-c".to_owned(), "exec sleep 30".to_owned()];
-        let (pty, mut child) = spawn_pty(&args, &Default::default(), "/", 80, 24).unwrap();
+        let (pty, mut child, _) = spawn_pty(&args, &Default::default(), "/", 80, 24, false).unwrap();
         let pid = child.id() as i32;
         let identity = ProcessIdentity::open(pid).expect("observe live process");
         let mut outsider = Command::new("sleep").arg("30").spawn().unwrap();

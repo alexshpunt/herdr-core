@@ -1,5 +1,6 @@
 //! Ordered input reservation for a kept program that replaces its image in place.
 use super::{Ctx, Empty, resolve};
+use crate::holder_proto::{FALLBACK_CONTROL, FallbackAction, FallbackControl, json_frame};
 use crate::rpc::RpcError;
 use crate::runtime::State;
 use crate::terminals::InputFence;
@@ -56,6 +57,7 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
         return Err(RpcError::invalid_params("invalid input fence nonce"));
     }
     let id = resolve(core, &p.terminal)?;
+    let mut fallback_ack = None;
     let saved = {
         let mut st = core.lock();
         let t = st.reg.terminals.get(&id).expect("resolved terminal");
@@ -75,6 +77,14 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
                 }
                 if st.gates.get(&id).is_some_and(|gate| !gate.can_fence()) || st.stitching.contains(&id) {
                     return Err(input_busy());
+                }
+                if link.exit_fallback {
+                    let pause = FallbackControl {
+                        request: None,
+                        pid: p.pid,
+                        action: FallbackAction::Pause(Some(PREPARE_TIMEOUT.as_millis() as u64)),
+                    };
+                    link.send(&json_frame(FALLBACK_CONTROL, id, &pause));
                 }
                 // This write uses the same ordered holder link as every viewer key and queued send.
                 link.input(id, format!("\x1b]7578;{}\x07", p.nonce).as_bytes());
@@ -99,6 +109,9 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
                     .recover
                     .filter(|argv| !argv.is_empty())
                     .ok_or_else(|| RpcError::invalid_params("missing recovery command"))?;
+                if st.link(id).is_some_and(|link| link.exit_fallback) {
+                    fallback_ack = Some(st.request_fallback(id, p.pid, FallbackAction::Pause(None))?);
+                }
                 let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
                 let previous_recover = t.recover_argv().cloned();
                 t.input_fence = Some(InputFence { nonce: p.nonce, previous_recover });
@@ -113,9 +126,13 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
                 let committed = t.input_fence.as_ref().is_some_and(|fence| fence.nonce == p.nonce);
                 if pending(&st, id) == Some(&p.nonce) && matches!(p.operation, Operation::Cancel) {
                     st.gates.get_mut(&id).expect("prepared terminal").fence = None;
+                    st.control_fallback(id, p.pid, FallbackAction::Unpause);
                     core.changed.notify_waiters();
                 }
                 if committed {
+                    if st.link(id).is_some_and(|link| link.exit_fallback) {
+                        fallback_ack = Some(st.request_fallback(id, p.pid, FallbackAction::Unpause)?);
+                    }
                     let t = st.reg.terminals.get_mut(&id).expect("resolved terminal");
                     let fence = t.input_fence.take().expect("committed fence");
                     if matches!(p.operation, Operation::Cancel) {
@@ -141,6 +158,9 @@ pub(super) async fn terminal_input_fence(core: Ctx<'_>, p: Params) -> Result<Emp
     };
     if saved {
         core.flush_saved().await?;
+    }
+    if let Some(reply) = fallback_ack {
+        crate::runtime::await_fallback(reply).await?;
     }
     Ok(Empty {})
 }

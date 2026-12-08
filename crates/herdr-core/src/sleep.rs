@@ -436,11 +436,12 @@ impl Core {
             // The new core's environment, then what the launcher sent, then the record's own.
             let mut overrides = t.restart_env.clone();
             overrides.extend(recovery.env.clone());
+            let fallback_env = t.exit_fallback.as_ref().map(|_| base.clone());
             let env = crate::api::child_env(base, overrides);
             let resume = crate::resume::Resume::new(&self.paths.state);
             let (env, scope) = crate::api::terminal_env(self, id, &cwd, env, resume.as_ref());
             let argv = recovery.command;
-            let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
+            let (cols, rows) = (t.cols, t.rows);
             if let std::collections::hash_map::Entry::Vacant(entry) = st.screens.entry(id) {
                 let screen = std::fs::read(self.snapshot_path(id))
                     .ok()
@@ -454,8 +455,15 @@ impl Core {
             t.holder = Some(holder);
             t.scope = Some(scope);
             t.resume = resume;
+            t.exit_fallback_started = None;
+            let exit_fallback = t
+                .exit_fallback
+                .as_ref()
+                .zip(fallback_env)
+                .filter(|_| crate::platform::EXIT_FALLBACK_SUPPORTED)
+                .map(|(record, base)| record.plan(self, id, base, t, 0));
             self.save(&st);
-            spawn
+            proto::Spawn { argv, env, cwd, cols, rows, exit_fallback }
         };
         self.flush_saved().await?;
         let st = self.lock();

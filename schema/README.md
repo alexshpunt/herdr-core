@@ -44,6 +44,30 @@ after its reply. Use framed mode for `terminal.attach`, `machine.exec_stream` an
 the four upload methods `terminal.put_begin`, `terminal.put_chunk`,
 `terminal.put_finish` and `terminal.put_abort`. Other methods work in both modes.
 
+## Same-PTY shell on root exit
+
+A Linux target advertises `exit_fallback` in `hello.features`. For a target
+connected over SSH, check its `features` in `machine.list` or `machine.connect`.
+On `terminal.run`, pass `keep: true` and
+`exit_fallback: {argv: ["/bin/bash", "-li"], env_policy: "login"}`. Choose
+argv that starts an interactive login shell on the target. The shell gets
+the core's normal terminal environment without the old root's launch overrides.
+
+`terminal.exit_fallback` sets the record on a live kept terminal, or clears
+it with null. Omit the field to refresh the live root's cwd before exiting.
+The holder samples that cwd while the root runs and uses the last available
+folder. A fast folder change just before death might not be sampled.
+
+A natural exit (including exit 0 or a signal) starts the shell once, on the
+same PTY. Explicit kill, restart or sleep, a pending in-place handoff, and
+recovery attempts before stability use their existing lifecycle. An in-place
+exec alone does not consume the record.
+
+The shell's start clears the old recovery command and status. Attached
+viewers stay open. The `exit_fallback_started` event carries the new terminal
+record and the old exit status. On reconnect, the same-named terminal field
+identifies the replacement and its previous PID.
+
 ## Framed mode
 
 Every frame: `[channel u32 LE][kind u8][len u32 LE][payload]`, payload at
@@ -167,6 +191,8 @@ Each event's `data`, and how to apply it to a snapshot:
 | `created` | the whole `Terminal` record | add it |
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
 | `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
+| `exit_fallback` | `{exit_fallback}`, null when disarmed | set or drop the exit policy |
+| `exit_fallback_started` | `{record, exit}`, where `record` is the new live `Terminal` and `exit` has the old root's `code` and `signal` | replace the record; keep the existing streams |
 | `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null |
 | `recovery.armed` | `{revision, command, folder, env_keys, state, attempts, ...}`: the record was set or changed (key names of `env`, never values) | set `recovery` (and `recover` = `command`); `terminal.get` has the values |
 | `recovery.cleared` | `{reason, revision}`: `keep_off`, `forgotten`, `killed` or `exited` | drop `recovery` and `recover` |

@@ -36,6 +36,7 @@ pub const FINISHED_LINES: usize = 1000;
 pub const IDENTITY_VARS: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 
 mod doc;
+mod exit_fallback;
 mod input_fence;
 mod keep;
 mod put;
@@ -98,7 +99,7 @@ methods! { Ctx<'_>;
         errors ["invalid_params"];
     "terminal.run" => terminal_run, RunParams => RunResult,
         "Start a program in a new terminal; or, when argv[0] names a template, start its command and send its body plus the rest of argv as the first message once the agent is ready. Returns once it runs (and the first message is sent or not).",
-        errors ["invalid_params", "name_taken", "spawn_failed", "unavailable", "invalid_template", "not_found", "machine_unknown", "config"];
+        errors ["invalid_params", "name_taken", "spawn_failed", "unavailable", "invalid_template", "not_found", "machine_unknown", "config", "unsupported"];
     "templates.list" => templates_list, Empty => TemplatesResult,
         "Templates by name and description, so you can pick a role without knowing its command.",
         errors [];
@@ -108,6 +109,9 @@ methods! { Ctx<'_>;
     "terminal.get" => terminal_get, GetParams => GetResult,
         "One terminal's facts, including its state and effective sleep timeout. With fields, return only those public fields present in the record.",
         errors ["not_found", "machine_unknown", "invalid_params"];
+    "terminal.exit_fallback" => exit_fallback::terminal_exit_fallback, exit_fallback::Params => Public,
+        "Linux kept root: set the same-PTY exit fallback, clear it with null, or omit the field to refresh the root's current folder before exiting.",
+        errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "unsupported", "asleep"];
     "terminal.input_fence" => input_fence::terminal_input_fence, input_fence::Params => Empty,
         "Fence PTY input for a kept Linux process replacing itself in place. Local terminal owner only. Prepare inserts a marker after already forwarded bytes, commit requires its receipt, and ready releases a committed fence.",
         errors ["not_found", "unavailable", "invalid_params"];
@@ -250,7 +254,12 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
         core: core.info.clone(),
         framed: p.framed,
         methods: METHOD_NAMES.iter().map(|m| m.to_string()).collect(),
-        features: FEATURES.iter().map(|f| f.to_string()).collect(),
+        features: FEATURES
+            .iter()
+            .copied()
+            .chain(crate::platform::EXIT_FALLBACK_SUPPORTED.then_some(crate::exit_fallback::FEATURE))
+            .map(str::to_owned)
+            .collect(),
         login_session: core.login_session,
         keeps_running_after_logout,
         logout_linger_user,

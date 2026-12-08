@@ -18,7 +18,10 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
 mod documents;
+mod exit_fallback;
+pub(crate) use exit_fallback::await_fallback;
 mod finish;
+mod holder_adoption;
 mod holder_log;
 mod persistence;
 mod recovery;
@@ -76,6 +79,7 @@ pub struct State {
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub foreground: HashMap<u32, Vec<oneshot::Sender<i32>>>,
     pub process_requests: HashMap<String, oneshot::Sender<proto::ProcessReply>>,
+    fallback_requests: HashMap<String, exit_fallback::Pending>,
     /// Waits matching output: they get every byte viewers get.
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
     /// The turn of each caller's last send to a terminal, until a bare wait reports it.
@@ -139,6 +143,7 @@ pub struct Link {
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
+    pub(crate) exit_fallback: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
@@ -495,7 +500,15 @@ impl Core {
     ) -> io::Result<Vec<u32>> {
         std::io::Write::write_all(
             &mut stream,
-            &proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION, tail_offsets: true }),
+            &proto::json_frame(
+                proto::HELLO,
+                0,
+                &proto::Hello {
+                    version: proto::VERSION,
+                    tail_offsets: true,
+                    exit_fallback: platform::EXIT_FALLBACK_SUPPORTED,
+                },
+            ),
         )?;
         let welcome: proto::Welcome = match proto::read(&mut stream)? {
             Some((proto::WELCOME, _, payload)) => proto::parse(&payload)?,
@@ -541,8 +554,15 @@ impl Core {
                 }
             }
         });
-        let link =
-            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
+        let link = Link {
+            writer,
+            pid: welcome.pid,
+            instance: welcome.instance.clone(),
+            current,
+            exit_fallback: welcome.exit_fallback,
+            bye,
+            bye_rx: Some(bye_rx),
+        };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -567,134 +587,6 @@ impl Core {
             std::thread::spawn(move || core.nudge(nudge));
         }
         Ok(adopted)
-    }
-
-    /// Matches saved records with what one holder runs. Returns the adopted ids,
-    /// and the terminals whose screens were rebuilt from the tail and need
-    /// their program to redraw.
-    fn adopt(
-        &self,
-        st: &mut State,
-        welcome: &proto::Welcome,
-        mut tails: HashMap<u32, Vec<u8>>,
-    ) -> (Vec<u32>, Vec<(u32, u16, u16)>) {
-        let instance = welcome.instance.as_str();
-        let handover = welcome.previous == "handover";
-        // Records from before holders were tracked per terminal name one holder for all.
-        let legacy = st.reg.holder.clone();
-        let ours =
-            |t: &crate::terminals::Terminal| t.is_live() && t.holder.as_deref().or(legacy.as_deref()) == Some(instance);
-        let mut nudge = Vec::new();
-        let mut exited = Vec::new();
-        let mut adopted = Vec::new();
-        for h in &welcome.terminals {
-            let id = h.id;
-            if !st.reg.terminals.get(&id).is_some_and(ours) {
-                // Spawned for a core that never recorded it: nobody can address it.
-                let link = st.holders.iter().find(|l| l.instance == instance).expect("attached");
-                link.send(&proto::json_frame(proto::SIGNAL, id, &proto::Signal { signal: signal::KILL }));
-                link.send(&proto::frame(proto::RELEASE, id, &[]));
-                continue;
-            }
-            adopted.push(id);
-            if let Some(saved) = st.reg.drafts.remove(&id)
-                && handover
-            {
-                st.gates.insert(id, crate::input::Gate::restore(saved));
-            }
-            st.reg.terminals.get_mut(&id).expect("ours").holder = Some(instance.to_string());
-            let replies = st.reg.replies.remove(&id).unwrap_or_default();
-            if handover {
-                let mut held = st.gates.entry(id).or_default().set_busy(false);
-                held.extend(replies);
-                if let Some(link) = st.link(id) {
-                    link.input(id, &held);
-                }
-            }
-            let tail = tails.remove(&id).unwrap_or_default();
-            if let Some(resume) = &mut st.reg.terminals.get_mut(&id).expect("adopted").resume {
-                resume.adopt(h.pid, h.raw_offset);
-                self.resume_output(st, id, &tail, now_ms());
-            }
-            let saved = if st.reg.terminals[&id].sleeping {
-                std::fs::read(self.snapshot_path(id))
-                    .ok()
-                    .and_then(|bytes| Screen::restore(&bytes, self.history_bytes()))
-            } else if handover {
-                self.take_saved_screen(id)
-            } else {
-                let _ = std::fs::remove_file(self.snapshot_path(id));
-                None
-            };
-            let exact = saved.is_some();
-            let mut screen = saved.unwrap_or_else(|| Screen::new(h.cols, h.rows, self.history_bytes()));
-            screen.set_xtversion(&st.reg.terminals[&id].identity);
-            let replay_from =
-                if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
-            // Through a relay, like live output, so requests the screen doesn't keep are seen.
-            let mut relay = Relay::default();
-            relay.feed(&mut screen, &tail[replay_from..]);
-            relay.flush(&mut screen);
-            // After a handover the tail is new output nobody answered yet; after a
-            // crash it was answered long ago and replies would be typed as garbage.
-            let replies = Relay::take_responses(&mut screen);
-            if exact && let Some(link) = st.link(id) {
-                link.input(id, &replies);
-            }
-            let reports = screen.take_status_reports();
-            let rec = st.reg.terminals.get_mut(&id).expect("live id");
-            rec.title = screen.title();
-            if let Some(on) = relay.win32_input {
-                rec.win32_input = on;
-            }
-            st.screens.insert(id, screen);
-            st.relays.remove(&id); // half a sequence from the old link must not prefix the new
-            rec.pid = Some(h.pid);
-            rec.cols = h.cols;
-            rec.rows = h.rows;
-            rec.screen = if exact { "exact" } else { "inexact" }.into();
-            let spawning = rec.reason.is_some() || st.pending.contains_key(&id);
-            if exact {
-                // Every handover report is fresh, including endpoints followed by idle.
-                for r in &reports {
-                    let rec = st.reg.terminals.get_mut(&id).expect("live id");
-                    let change = crate::status::apply(rec, r);
-                    self.status_changed(st, id, change);
-                }
-            } else {
-                // A crash tail repeats reports we already counted: take its final word,
-                // but count at most the one turn that may have ended while we were down.
-                let (turn, was, since) = (rec.turn, rec.status.as_ref().map(|s| s.state.clone()), rec.status_ms);
-                let facts = |t: &crate::terminals::Terminal| (t.status.clone(), t.records.clone(), t.reported);
-                let heard = facts(rec);
-                for r in &reports {
-                    crate::status::apply(rec, r);
-                }
-                let now = rec.status.as_ref().map(|s| s.state.clone());
-                rec.turn = turn + (was.as_deref() == Some("working") && now.as_deref() != Some("working")) as u64;
-                if now == was {
-                    rec.status_ms = since;
-                }
-                // Only a changed final word/turn proves new activity in a crash replay.
-                // A repeated done, or done -> idle, entirely during downtime can remain unobservable.
-                let root_report = rec.turn != turn || now != was;
-                // Subscribers hear the final facts once, and only if the replay changed them.
-                let status = facts(rec) != heard;
-                self.status_changed(st, id, crate::status::Change { status, root_report, ..Default::default() });
-            }
-            if spawning {
-                self.spawn_result(st, instance, id, Ok(h.pid));
-            }
-            match h.exit {
-                Some(exit) => exited.push((id, exit)),
-                None if !exact => nudge.push((id, h.cols, h.rows)),
-                None => {}
-            }
-        }
-        for (id, exit) in exited {
-            self.finish(st, id, exit);
-        }
-        (adopted, nudge)
     }
 
     /// Resize down and back so full-screen programs repaint.
@@ -731,6 +623,7 @@ impl Core {
         let Some(at) = st.holders.iter().position(|l| l.instance == instance) else { return };
         // Kept to the end: dropping it wakes a goodbye, which must find the sweep below counted.
         let link = st.holders.remove(at);
+        st.drop_fallback_requests(&instance);
         let current = link.current;
         let pid = link.pid;
         let cause = match &ended {
@@ -858,11 +751,16 @@ impl Core {
                         let _ = tx.send(reply);
                     }
                 }
+                proto::FALLBACK_CONTROL_IS => self.fallback_reply(&mut st, id, instance, proto::parse(&payload)?),
+                proto::FALLBACK_STARTED => {
+                    self.fallback_started(&mut st, id, instance, &proto::parse(&payload)?);
+                }
                 proto::BYE => {
                     // It said goodbye: it takes no more work from us.
                     if let Some(at) = st.holders.iter().position(|l| l.instance == instance) {
                         let _ = st.holders.remove(at).bye.send(());
                     }
+                    st.drop_fallback_requests(instance);
                     return Ok(true);
                 }
                 _ => {}
@@ -1068,7 +966,11 @@ impl Core {
                     let hello = proto::json_frame(
                         proto::HELLO,
                         0,
-                        &proto::Hello { version: proto::VERSION, tail_offsets: true },
+                        &proto::Hello {
+                            version: proto::VERSION,
+                            tail_offsets: true,
+                            exit_fallback: platform::EXIT_FALLBACK_SUPPORTED,
+                        },
                     );
                     if io::Write::write_all(&mut stream, &hello).is_ok()
                         && io::Write::write_all(&mut stream, &proto::json_frame(proto::GOODBYE, 0, &mode)).is_ok()

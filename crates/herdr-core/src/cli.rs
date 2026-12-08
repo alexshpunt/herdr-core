@@ -913,6 +913,7 @@ pub const API_ONLY: &[&str] = &[
     "server.sleep_settings",
     "server.stats",
     "terminal.input_fence",
+    "terminal.exit_fallback",
     "terminal.sleep_options",
     "machine.exec_stream",
     "terminal.put_begin",
