@@ -70,6 +70,8 @@ terminal_fields! {
     Argv: argv,
     Cwd: cwd,
     Keep: keep,
+    ExitFallback: exit_fallback unless Option::is_none,
+    ExitFallbackStarted: exit_fallback_started unless Option::is_none,
     Recovery: recovery unless Option::is_none,
     State: state,
     SleptAt: slept_at,

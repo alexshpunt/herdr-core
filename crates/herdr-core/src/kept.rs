@@ -40,6 +40,7 @@ struct Pass {
     base_env: BTreeMap<String, String>,
     shell: Vec<String>,
     restore_screen: bool,
+    stable_after_ms: u64,
 }
 
 /// What a relaunch did.
@@ -134,6 +135,7 @@ impl Core {
             base_env: crate::platform::program_env().await,
             shell,
             restore_screen: settings.restore_screen.unwrap_or(false),
+            stable_after_ms: settings.stable_after_ms(),
         };
         let spacing = settings.recovery_stagger();
         for (n, id) in ids.iter().enumerate() {
@@ -232,7 +234,13 @@ impl Core {
         if let Some(r) = &mut t.recovery {
             r.launching(now);
         }
-        let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows };
+        t.exit_fallback_started = None;
+        let exit_fallback =
+            t.exit_fallback.as_ref().filter(|_| crate::platform::EXIT_FALLBACK_SUPPORTED).map(|record| {
+                let delay = if recovering { pass.stable_after_ms } else { 0 };
+                record.plan(self, id, pass.base_env.clone(), t, delay)
+            });
+        let spawn = proto::Spawn { argv, env, cwd, cols: t.cols, rows: t.rows, exit_fallback };
         let identity = t.identity.clone();
         if !pass.restore_screen {
             let _ = std::fs::remove_file(self.snapshot_path(id));

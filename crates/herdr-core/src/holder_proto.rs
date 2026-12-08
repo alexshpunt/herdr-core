@@ -23,6 +23,7 @@ pub const FOREGROUND: u8 = 8;
 pub const DRAIN: u8 = 9;
 /// Observe one process instance in a terminal.
 pub const PROCESS: u8 = 10;
+pub const FALLBACK_CONTROL: u8 = 11;
 // holder → core
 pub const WELCOME: u8 = 101;
 pub const TAIL: u8 = 102;
@@ -33,6 +34,8 @@ pub const EXITED: u8 = 106;
 pub const BYE: u8 = 107;
 pub const FOREGROUND_IS: u8 = 108;
 pub const PROCESS_IS: u8 = 109;
+pub const FALLBACK_CONTROL_IS: u8 = 110;
+pub const FALLBACK_STARTED: u8 = 111;
 
 #[derive(Serialize, Deserialize)]
 pub struct Hello {
@@ -40,6 +43,8 @@ pub struct Hello {
     /// Send whole tails with their offsets; older cores expect a handover suffix.
     #[serde(default)]
     pub tail_offsets: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exit_fallback: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -49,6 +54,51 @@ pub struct Spawn {
     pub cwd: String,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_fallback: Option<FallbackPlan>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct FallbackPlan {
+    pub record: crate::exit_fallback::Record,
+    pub env: BTreeMap<String, String>,
+    pub identity: String,
+    pub delay_ms: u64,
+    pub paused: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct FallbackControl {
+    pub request: Option<String>,
+    pub pid: u32,
+    pub action: FallbackAction,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum FallbackAction {
+    Set(Option<FallbackPlan>),
+    Refresh,
+    Pause(Option<u64>),
+    Unpause,
+    AcceptInput,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct FallbackReply {
+    pub request: String,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct FallbackStarted {
+    pub pid: u32,
+    pub previous_pid: u32,
+    pub exit: Exit,
+    pub cwd: String,
+    pub argv: Vec<String>,
+    pub identity: String,
+    /// Raw stream offset where the old root's output ends.
+    pub raw_offset: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,7 +121,7 @@ pub enum Goodbye {
     Shutdown,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct Exit {
     pub code: Option<i32>,
     pub signal: Option<i32>,
@@ -94,6 +144,8 @@ pub struct Welcome {
     /// How the previous core left: "none", "handover" or "crash".
     pub previous: String,
     pub terminals: Vec<HeldTerminal>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exit_fallback: bool,
 }
 
 /// One terminal the holder runs; a `TAIL` frame with its recent output follows the welcome.
@@ -110,6 +162,10 @@ pub struct HeldTerminal {
     /// Raw stream position up to which the handover snapshot covers output.
     #[serde(default)]
     pub saved_offset: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_fallback: Option<crate::exit_fallback::Record>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_fallback_started: Option<FallbackStarted>,
 }
 
 #[derive(Serialize, Deserialize)]

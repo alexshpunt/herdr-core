@@ -369,6 +369,10 @@ pub fn paste(bracketed: bool, text: &str) -> Vec<u8> {
     if bracketed { format!("\x1b[200~{text}\x1b[201~").into_bytes() } else { text.into_bytes() }
 }
 
+fn root_replaced() -> RpcError {
+    RpcError::new("unavailable", "the terminal switched to its fallback shell", "nothing was typed into the shell")
+}
+
 pub struct Sent {
     pub status: Option<String>,
     pub turn: u64,
@@ -395,10 +399,11 @@ impl Core {
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
         let draft = draft_timeout(&self.paths.config);
-        let (queue, sends) = {
+        let (queue, sends, root) = {
             let mut st = self.lock();
             st.check_input_fence(id)?;
-            (st.queues.entry(id).or_default().clone(), st.sends.entry(id).or_default().clone())
+            let root = st.reg.terminals.get(&id).and_then(|t| t.exit_fallback_started);
+            (st.queues.entry(id).or_default().clone(), st.sends.entry(id).or_default().clone(), root)
         };
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
         let (out, steps, _turn, mut delivery) = 'waiting: loop {
@@ -431,6 +436,9 @@ impl Core {
                     t.check_program()?;
                     if !t.is_live() {
                         return Err(finished());
+                    }
+                    if t.exit_fallback_started != root {
+                        return Err(root_replaced());
                     }
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
                     if left.is_zero() {
@@ -520,12 +528,18 @@ impl Core {
         only_if: Option<&str>,
         first_task: bool,
     ) -> Result<Sent, RpcError> {
-        if let Some(t) = self.lock().reg.terminals.get(&id) {
+        let root = if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
-        }
+            t.exit_fallback_started
+        } else {
+            None
+        };
         self.settle(id).await?;
         let (status, turn, reported) = self
             .type_in(id, quiet(), true, |st, t| {
+                if t.exit_fallback_started != root {
+                    return Err(root_replaced());
+                }
                 let word = state_word(t);
                 if word.as_deref() == Some("blocked") && !force {
                     return Err(RpcError::new(

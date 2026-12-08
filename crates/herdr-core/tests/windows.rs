@@ -577,6 +577,27 @@ fn connect_once(s: &Session, stdin: std::process::Stdio, input: Option<&str>) ->
 }
 
 #[test]
+fn exit_fallback_is_not_advertised_or_silently_ignored_on_windows() {
+    let s = Session::new();
+    s.json(&["server", "start"]);
+    let call = |method, params: Value| {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let out = connect_once(&s, std::process::Stdio::piped(), Some(&format!("{request}\n")));
+        serde_json::from_str::<Value>(out.trim()).unwrap()
+    };
+    let hello = call("hello", json!({}));
+    assert!(!hello["result"]["features"].as_array().unwrap().iter().any(|f| f == "exit_fallback"));
+    let reply = call(
+        "terminal.run",
+        json!({
+            "argv": ["cmd.exe"], "keep": true, "exit_fallback": {"argv": ["cmd.exe"], "env_policy": "login"},
+        }),
+    );
+    assert_eq!(reply["error"]["data"]["kind"], "unsupported", "{reply}");
+    assert!(s.json(&["ls"])["terminals"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn connect_answers_a_caller_that_is_done_sending() {
     let s = Session::new();
     s.json(&["server", "start"]);

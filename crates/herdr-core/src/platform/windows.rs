@@ -962,13 +962,17 @@ fn env_block(env: &BTreeMap<String, String>) -> Vec<u16> {
     block
 }
 
-pub fn spawn_pty(
+pub(crate) fn spawn_pty(
     argv: &[String],
     env: &BTreeMap<String, String>,
     cwd: &str,
     cols: u16,
     rows: u16,
-) -> io::Result<(Pty, Process)> {
+    pin_slave: bool,
+) -> io::Result<(Pty, Process, Option<super::PtyLease>)> {
+    if pin_slave {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let mut cmd = command_line(argv, env)?;
     let mut block = env_block(env);
     let cwd = wide(cwd.as_ref());
@@ -1061,7 +1065,7 @@ pub fn spawn_pty(
         // The console holds its own ends now.
         drop((in_r, out_w));
         let process = Process { pid: pi.dwProcessId, handle, console: console.clone() };
-        Ok((Pty { console, input, output, job, pid: pi.dwProcessId }, process))
+        Ok((Pty { console, input, output, job, pid: pi.dwProcessId }, process, None))
     }
 }
 
@@ -1070,8 +1074,8 @@ impl Pty {
         self.output.try_clone()
     }
 
-    pub fn writer(&self) -> io::Result<File> {
-        self.input.try_clone()
+    pub(crate) fn writer(&self) -> io::Result<(File, Option<Stream>)> {
+        Ok((self.input.try_clone()?, None))
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -1114,11 +1118,12 @@ impl Pty {
 
 /// Waits for it to end: (exit code, no signal on Windows). Then closes its
 /// console, so its last output arrives and the reader ends.
-pub fn wait(child: &mut Process) -> io::Result<(Option<i32>, Option<i32>)> {
+pub(crate) fn wait(child: &mut Process, exited: impl FnOnce()) -> io::Result<(Option<i32>, Option<i32>)> {
     unsafe {
         WaitForSingleObject(child.handle.as_raw_handle() as HANDLE, INFINITE);
         let mut code = 0u32;
         check(GetExitCodeProcess(child.handle.as_raw_handle() as HANDLE, &mut code))?;
+        exited();
         child.console.close();
         Ok((Some(code as i32), None))
     }

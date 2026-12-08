@@ -160,6 +160,7 @@ for the unchanged configured headless size (default 200×120); later viewers
 still resize the terminal normally. `display: {fg, bg, cursor, cell}` (as in
 `terminal.attach`) likewise answers the program's color and cell-size queries
 from its start, before any viewer attaches.
+For same-PTY shell replacement on Linux, see `terminal.exit_fallback` in `hc schema`.
 
 ```sh
 hc run cargo test                  # wait, stream output, return its exit code

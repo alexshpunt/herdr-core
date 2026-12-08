@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{Notify, oneshot};
 
 mod documents;
+mod exit_fallback;
+pub(crate) use exit_fallback::await_fallback;
 mod finish;
 mod holder_log;
 mod persistence;
@@ -76,6 +78,7 @@ pub struct State {
     pub sends: HashMap<u32, Arc<tokio::sync::Mutex<()>>>,
     pub foreground: HashMap<u32, Vec<oneshot::Sender<i32>>>,
     pub process_requests: HashMap<String, oneshot::Sender<proto::ProcessReply>>,
+    fallback_requests: HashMap<String, exit_fallback::Pending>,
     /// Waits matching output: they get every byte viewers get.
     pub output_watch: HashMap<u32, Vec<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
     /// The turn of each caller's last send to a terminal, until a bare wait reports it.
@@ -139,6 +142,7 @@ pub struct Link {
     pub instance: String,
     /// Same build as this core: new terminals go here.
     pub current: bool,
+    pub(crate) exit_fallback: bool,
     bye: mpsc::Sender<()>,
     bye_rx: Option<mpsc::Receiver<()>>,
 }
@@ -495,7 +499,15 @@ impl Core {
     ) -> io::Result<Vec<u32>> {
         std::io::Write::write_all(
             &mut stream,
-            &proto::json_frame(proto::HELLO, 0, &proto::Hello { version: proto::VERSION, tail_offsets: true }),
+            &proto::json_frame(
+                proto::HELLO,
+                0,
+                &proto::Hello {
+                    version: proto::VERSION,
+                    tail_offsets: true,
+                    exit_fallback: platform::EXIT_FALLBACK_SUPPORTED,
+                },
+            ),
         )?;
         let welcome: proto::Welcome = match proto::read(&mut stream)? {
             Some((proto::WELCOME, _, payload)) => proto::parse(&payload)?,
@@ -541,8 +553,15 @@ impl Core {
                 }
             }
         });
-        let link =
-            Link { writer, pid: welcome.pid, instance: welcome.instance.clone(), current, bye, bye_rx: Some(bye_rx) };
+        let link = Link {
+            writer,
+            pid: welcome.pid,
+            instance: welcome.instance.clone(),
+            current,
+            exit_fallback: welcome.exit_fallback,
+            bye,
+            bye_rx: Some(bye_rx),
+        };
         if !current {
             // Another build/login or already draining: retain its programs, take no new work.
             link.send(&proto::frame(proto::DRAIN, 0, &[]));
@@ -597,12 +616,26 @@ impl Core {
                 continue;
             }
             adopted.push(id);
+            st.reg.terminals.get_mut(&id).expect("ours").holder = Some(instance.to_string());
+            if let Some(started) = &h.exit_fallback_started
+                && self.fallback_started(st, id, instance, started)
+            {
+                st.reg.drafts.remove(&id);
+                st.reg.replies.remove(&id);
+            }
+            if welcome.exit_fallback {
+                let t = st.reg.terminals.get_mut(&id).expect("ours");
+                if t.keep && !t.sleeping {
+                    t.exit_fallback.clone_from(&h.exit_fallback);
+                } else if h.exit_fallback.is_some() {
+                    st.control_fallback(id, h.pid, proto::FallbackAction::Set(None));
+                }
+            }
             if let Some(saved) = st.reg.drafts.remove(&id)
                 && handover
             {
                 st.gates.insert(id, crate::input::Gate::restore(saved));
             }
-            st.reg.terminals.get_mut(&id).expect("ours").holder = Some(instance.to_string());
             let replies = st.reg.replies.remove(&id).unwrap_or_default();
             if handover {
                 let mut held = st.gates.entry(id).or_default().set_busy(false);
@@ -633,7 +666,17 @@ impl Core {
                 if exact { h.saved_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize } else { 0 };
             // Through a relay, like live output, so requests the screen doesn't keep are seen.
             let mut relay = Relay::default();
-            relay.feed(&mut screen, &tail[replay_from..]);
+            let switch = h.exit_fallback_started.as_ref().map_or(replay_from, |started| {
+                (started.raw_offset.saturating_sub(h.raw_offset).min(tail.len() as u64) as usize).max(replay_from)
+            });
+            if switch > replay_from {
+                relay.feed(&mut screen, &tail[replay_from..switch]);
+                relay.flush(&mut screen);
+                screen.take_status_reports();
+                Relay::take_responses(&mut screen);
+                relay = Relay::default();
+            }
+            relay.feed(&mut screen, &tail[switch..]);
             relay.flush(&mut screen);
             // After a handover the tail is new output nobody answered yet; after a
             // crash it was answered long ago and replies would be typed as garbage.
@@ -731,6 +774,7 @@ impl Core {
         let Some(at) = st.holders.iter().position(|l| l.instance == instance) else { return };
         // Kept to the end: dropping it wakes a goodbye, which must find the sweep below counted.
         let link = st.holders.remove(at);
+        st.drop_fallback_requests(&instance);
         let current = link.current;
         let pid = link.pid;
         let cause = match &ended {
@@ -858,11 +902,16 @@ impl Core {
                         let _ = tx.send(reply);
                     }
                 }
+                proto::FALLBACK_CONTROL_IS => self.fallback_reply(&mut st, id, instance, proto::parse(&payload)?),
+                proto::FALLBACK_STARTED => {
+                    self.fallback_started(&mut st, id, instance, &proto::parse(&payload)?);
+                }
                 proto::BYE => {
                     // It said goodbye: it takes no more work from us.
                     if let Some(at) = st.holders.iter().position(|l| l.instance == instance) {
                         let _ = st.holders.remove(at).bye.send(());
                     }
+                    st.drop_fallback_requests(instance);
                     return Ok(true);
                 }
                 _ => {}
@@ -1068,7 +1117,11 @@ impl Core {
                     let hello = proto::json_frame(
                         proto::HELLO,
                         0,
-                        &proto::Hello { version: proto::VERSION, tail_offsets: true },
+                        &proto::Hello {
+                            version: proto::VERSION,
+                            tail_offsets: true,
+                            exit_fallback: platform::EXIT_FALLBACK_SUPPORTED,
+                        },
                     );
                     if io::Write::write_all(&mut stream, &hello).is_ok()
                         && io::Write::write_all(&mut stream, &proto::json_frame(proto::GOODBYE, 0, &mode)).is_ok()

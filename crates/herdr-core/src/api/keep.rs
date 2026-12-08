@@ -45,7 +45,9 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         }
         t.keep = p.keep;
         let (mut armed, mut cleared) = (false, None);
+        let disarm = (!p.keep).then_some(t.pid).flatten();
         if !p.keep {
+            t.exit_fallback = None;
             cleared = t.clear_recovery().then_some("keep_off");
         } else if let Some(recovery) = p.recovery {
             if recovery.command.is_empty() {
@@ -62,6 +64,9 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
         }
         let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         let recover = t.recover_argv().cloned();
+        if let Some(pid) = disarm {
+            st.control_fallback(id, pid, proto::FallbackAction::Set(None));
+        }
         core.emit(&mut st, "keep", id, json!({"keep": p.keep, "recover": recover}));
         if armed {
             core.recovery_armed(&mut st, id);

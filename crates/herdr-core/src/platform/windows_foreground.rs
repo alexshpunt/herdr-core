@@ -185,7 +185,7 @@ mod tests {
             script.display().to_string(),
         ];
         let env = std::env::vars().collect();
-        let (pty, mut shell) = spawn_pty(&argv, &env, root.to_str().unwrap(), 80, 24).unwrap();
+        let (pty, mut shell, _) = spawn_pty(&argv, &env, root.to_str().unwrap(), 80, 24, false).unwrap();
         let limit = Instant::now() + Duration::from_secs(10);
         let pid = loop {
             if let Ok(text) = std::fs::read_to_string(&pid_file)
@@ -202,7 +202,7 @@ mod tests {
         let outside_identity = ProcessIdentity::open(outside_pid).unwrap();
         let outside = pty.process_in_front(outside_pid, &outside_identity);
         pty.signal(shell.id(), super::super::signal::KILL);
-        wait(&mut shell).unwrap();
+        wait(&mut shell, || {}).unwrap();
         let limit = Instant::now() + Duration::from_secs(5);
         while identity.is_alive() && Instant::now() < limit {
             std::thread::sleep(Duration::from_millis(20));

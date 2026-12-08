@@ -63,7 +63,7 @@ impl Drop for RunGrant<'_> {
 fn not_started(e: &RpcError) -> bool {
     match e.kind.as_str() {
         "invalid_params" | "invalid_template" | "config" | "name_taken" | "not_found" | "machine_unknown"
-        | "unknown_method" => true,
+        | "unknown_method" | "unsupported" => true,
         "spawn_failed" => e.message != "the holder did not answer",
         "unavailable" => {
             e.message == "the core is stopping"
@@ -81,6 +81,12 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     }
     let deadline = if method == "terminal.send" { Duration::MAX } else { deadline_for(core, method, &params) };
     let line = line(core, m).await?;
+    if method == "terminal.run"
+        && !params["exit_fallback"].is_null()
+        && !line.features.iter().any(|f| f == crate::exit_fallback::FEATURE)
+    {
+        return Err(RpcError::new("unsupported", format!("{}'s core does not offer exit fallback", m.name), ""));
+    }
     // An older core would read no program as "nothing to run".
     let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
     if method == "terminal.run" && own_shell && !line.features.iter().any(|f| f == "shell") {

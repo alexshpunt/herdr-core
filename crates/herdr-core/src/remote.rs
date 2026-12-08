@@ -226,6 +226,8 @@ pub struct MachineView {
     pub machine: Machine,
     /// connecting, connected, needs_login or unreachable.
     pub state: String,
+    /// Capabilities from the live hello, empty while disconnected.
+    pub features: Vec<String>,
     /// Since when it is not connected (ms since the epoch).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
@@ -241,7 +243,11 @@ pub fn view(st: &State, m: &Machine) -> MachineView {
         Some(LineState::NeedsUpdate { since_ms }) => ("needs_update", Some(*since_ms), None),
         Some(LineState::Unreachable { since_ms, why }) => ("unreachable", Some(*since_ms), Some(why.clone())),
     };
-    MachineView { machine: m.clone(), state: state.into(), since_ms, why }
+    let features = match st.lines.get(&m.id) {
+        Some(LineState::Connected(line)) => line.features.clone(),
+        _ => Vec::new(),
+    };
+    MachineView { machine: m.clone(), state: state.into(), features, since_ms, why }
 }
 
 fn reconnect_max() -> Duration {
@@ -637,13 +643,26 @@ const RECOVERY_FACTS: [&str; 7] =
 fn apply(record: &mut Value, kind: &str, data: &Value) {
     let set = |record: &mut Value, keys: &[&str]| keys.iter().for_each(|k| record[*k] = data[*k].clone());
     match kind {
+        "exit_fallback_started" => *record = data["record"].clone(),
+        "exit_fallback" => {
+            if data["exit_fallback"].is_null() {
+                record.as_object_mut().map(|r| r.remove("exit_fallback"));
+            } else {
+                set(record, &["exit_fallback"]);
+            }
+        }
         "finished" | "lost" => {
             record["state"] = if kind == "lost" { "live" } else { "finished" }.into();
             if kind == "lost" {
                 record["pid"] = Value::Null;
             }
             set(record, &["reason", "exit_code", "signal", "finished_ms"]);
-            record.as_object_mut().map(|r| r.remove("foreground"));
+            if let Some(record) = record.as_object_mut() {
+                record.remove("foreground");
+                if kind == "finished" {
+                    record.remove("exit_fallback");
+                }
+            }
         }
         "status" => {
             set(record, &["status", "records", "reported"]);
@@ -657,6 +676,9 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         "labels" => set(record, &["labels"]),
         "keep" => {
             set(record, &["keep"]);
+            if data["keep"] == false {
+                record.as_object_mut().map(|r| r.remove("exit_fallback"));
+            }
             if let Some(recover) = data.get("recover") {
                 if recover.is_null() {
                     record.as_object_mut().map(|r| r.remove("recover"));
@@ -698,6 +720,7 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
         }
         "woke" => {
             record["state"] = "live".into();
+            record.as_object_mut().map(|r| r.remove("exit_fallback_started"));
             // Older cores omit the new PID. Do not retain the pre-sleep PID.
             set(record, &["pid"]);
             record["reason"] = Value::Null;
@@ -880,6 +903,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.rm",
     "terminal.label",
     "terminal.keep",
+    "terminal.exit_fallback",
     "terminal.sleep",
     "terminal.wake",
     "terminal.restart",

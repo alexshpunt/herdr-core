@@ -10,6 +10,17 @@ mod unix;
 #[cfg(unix)]
 pub use unix::*;
 
+#[cfg(target_os = "linux")]
+mod linux_exit_fallback;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_exit_fallback::{PtyLease, RootCwd};
+#[cfg(not(target_os = "linux"))]
+mod unsupported_exit_fallback;
+#[cfg(not(target_os = "linux"))]
+pub(crate) use unsupported_exit_fallback::{PtyLease, RootCwd};
+
+pub(crate) const EXIT_FALLBACK_SUPPORTED: bool = cfg!(target_os = "linux");
+
 #[cfg(unix)]
 mod unix_resume;
 #[cfg(unix)]

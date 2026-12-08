@@ -180,10 +180,11 @@ impl Core {
             let live: Vec<u32> = self.lock().reg.terminals.values().filter(|t| t.is_live()).map(|t| t.id()).collect();
             for id in live {
                 self.reconcile_resume(id);
+                let root = self.lock().reg.terminals.get(&id).and_then(|t| t.pid);
                 let pgid = self.foreground(id).await;
                 let now = (pgid > 0).then(|| about(pgid)).flatten();
                 let mut st = self.lock();
-                let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live()) else {
+                let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| t.is_live() && t.pid == root) else {
                     continue;
                 };
                 let at_shell = crate::platform::foreground_tracks_jobs()
