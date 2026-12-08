@@ -38,12 +38,15 @@ impl State {
         action: FallbackAction,
     ) -> Result<oneshot::Receiver<Ack>, RpcError> {
         let link = self.link(id).ok_or_else(|| RpcError::new("unavailable", "the holder disconnected", ""))?;
-        if !link.exit_fallback {
+        if !link.exit_fallback || (matches!(action, FallbackAction::Ready) && !link.exit_fallback_ready) {
             return Err(RpcError::new(
                 "unsupported",
                 "this terminal belongs to an older holder",
                 "start a new terminal",
             ));
+        }
+        if matches!(action, FallbackAction::Ready) && self.reg.terminals[&id].exit_fallback.is_none() {
+            return Err(RpcError::invalid_params("no exit fallback is armed"));
         }
         let instance = link.instance.clone();
         let request = platform::random_hex();
@@ -88,6 +91,11 @@ impl Core {
                 self.emit(st, "exit_fallback", id, json!({"exit_fallback": record}));
                 self.save(st);
             }
+            if let Some(at) = reply.ready_ms
+                && self.recovery_stable(st, id, at)
+            {
+                self.save(st);
+            }
             Ok(())
         };
         let _ = pending.tx.send(outcome);
@@ -105,8 +113,9 @@ impl Core {
             t.pid = Some(started.pid);
             return true;
         }
-        let fact = Started { previous_pid: started.previous_pid, exit: started.exit };
-        if t.pid == Some(started.pid) && t.exit_fallback_started == Some(fact) {
+        // The holder retains the switch for adoption, even if a caller has since
+        // set a new recovery policy and cleared the public fact.
+        if t.pid == Some(started.pid) {
             st.control_fallback(id, started.pid, FallbackAction::AcceptInput);
             return false;
         }
@@ -115,7 +124,8 @@ impl Core {
         t.exit_code = None;
         t.signal = None;
         t.exit_fallback = None;
-        t.exit_fallback_started = Some(fact);
+        t.exit_fallback_started = Some(Started { previous_pid: started.previous_pid, exit: started.exit });
+        t.fallback_epoch += 1;
         t.argv.clone_from(&started.argv);
         t.cwd.clone_from(&started.cwd);
         t.last_cwd = Some(t.cwd.clone());

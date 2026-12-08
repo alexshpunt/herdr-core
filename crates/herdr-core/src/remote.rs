@@ -679,6 +679,9 @@ fn apply(record: &mut Value, kind: &str, data: &Value) {
             if data["keep"] == false {
                 record.as_object_mut().map(|r| r.remove("exit_fallback"));
             }
+            if data.get("exit_fallback_started").is_some_and(Value::is_null) {
+                record.as_object_mut().map(|r| r.remove("exit_fallback_started"));
+            }
             if let Some(recover) = data.get("recover") {
                 if recover.is_null() {
                     record.as_object_mut().map(|r| r.remove("recover"));
@@ -904,6 +907,7 @@ const ON_A_TERMINAL: &[&str] = &[
     "terminal.label",
     "terminal.keep",
     "terminal.exit_fallback",
+    "terminal.recovery_ready",
     "terminal.sleep",
     "terminal.wake",
     "terminal.restart",

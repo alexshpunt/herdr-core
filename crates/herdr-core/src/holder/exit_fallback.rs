@@ -13,6 +13,7 @@ pub(super) struct Fallback {
     armed: Option<Armed>,
     pause: Option<Pause>,
     stopping: bool,
+    ready: Option<(Instant, u64)>,
     pub(super) started: Option<FallbackStarted>,
 }
 
@@ -75,6 +76,10 @@ impl Fallback {
         self.armed.as_ref().map(|a| a.plan.record.clone())
     }
 
+    pub(super) fn ready_ms(&self) -> Option<u64> {
+        self.ready.map(|(_, ms)| ms)
+    }
+
     pub(super) fn sample(&mut self) {
         if let Some(armed) = &mut self.armed {
             let _ = armed.refresh(); // retain the earlier sample on a transient error or process exit
@@ -96,8 +101,13 @@ impl Fallback {
             Some(Pause::Committed) => true,
             None => false,
         };
+        if self.ready.is_some_and(|(ready, _)| ready > at) {
+            self.ready = None;
+        }
         let Some(armed) = &mut self.armed else { return false };
-        if self.stopping || paused || at.duration_since(armed.since) < Duration::from_millis(armed.plan.delay_ms) {
+        let too_early =
+            self.ready.is_none() && at.duration_since(armed.since) < Duration::from_millis(armed.plan.delay_ms);
+        if self.stopping || paused || too_early {
             armed.lease = None;
         }
         armed.observer = None;
@@ -106,7 +116,7 @@ impl Fallback {
 }
 
 impl Term {
-    fn control_fallback(&mut self, action: FallbackAction) -> io::Result<()> {
+    fn control_fallback(&mut self, action: FallbackAction) -> io::Result<Option<u64>> {
         let fallback = &mut self.fallback;
         if fallback.stopping {
             return Err(io::Error::other("the terminal is stopping"));
@@ -126,6 +136,12 @@ impl Term {
             FallbackAction::Refresh => {
                 fallback.armed.as_mut().ok_or_else(|| io::Error::other("no exit fallback is armed"))?.refresh()?;
             }
+            FallbackAction::Ready => {
+                let armed = fallback.armed.as_mut().ok_or_else(|| io::Error::other("no exit fallback is armed"))?;
+                let (_, ms) = *fallback.ready.get_or_insert_with(|| (Instant::now(), crate::runtime::now_ms()));
+                let _ = armed.refresh();
+                return Ok(Some(ms));
+            }
             FallbackAction::Pause(timeout) => {
                 fallback.pause = Some(match timeout {
                     Some(ms) => Pause::Preparing { since: Instant::now(), timeout: Duration::from_millis(ms) },
@@ -135,7 +151,7 @@ impl Term {
             FallbackAction::Unpause => fallback.pause = None,
             FallbackAction::AcceptInput => self.input_ready = true,
         }
-        Ok(())
+        Ok(None)
     }
 
     fn start_fallback(&mut self, old_exit: Exit) -> io::Result<Option<Process>> {
@@ -169,6 +185,7 @@ impl Term {
         self.pid = child.id();
         self.cwd = cwd;
         self.root_exited = false;
+        self.fallback.ready = None;
         self.processes.clear();
         Ok(Some(child))
     }
@@ -185,7 +202,11 @@ impl Holder {
             Err(io::Error::other("the root process changed"))
         };
         if let Some(request) = request {
-            let reply = FallbackReply { request, error: result.err().map(|e| e.to_string()) };
+            let (ready_ms, error) = match result {
+                Ok(ms) => (ms, None),
+                Err(error) => (None, Some(error.to_string())),
+            };
+            let reply = FallbackReply { request, error, ready_ms };
             self.to_core(st, &proto::json_frame(proto::FALLBACK_CONTROL_IS, id, &reply));
         }
     }

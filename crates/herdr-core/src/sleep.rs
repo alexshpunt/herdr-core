@@ -455,7 +455,6 @@ impl Core {
             t.holder = Some(holder);
             t.scope = Some(scope);
             t.resume = resume;
-            t.exit_fallback_started = None;
             let exit_fallback = t
                 .exit_fallback
                 .as_ref()

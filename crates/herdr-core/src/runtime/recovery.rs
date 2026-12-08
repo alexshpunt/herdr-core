@@ -137,6 +137,23 @@ impl Core {
         Ended { reason: lost.into(), failed: false }
     }
 
+    /// Mark a running recovery stable once, whether by explicit readiness or elapsed time.
+    pub(super) fn recovery_stable(&self, st: &mut State, id: u32, at: u64) -> bool {
+        let Some(r) = st
+            .reg
+            .terminals
+            .get_mut(&id)
+            .filter(|t| t.keep && t.pid.is_some())
+            .and_then(|t| t.recovery.as_mut())
+            .filter(|r| r.state == RecoveryState::Running && r.stable_since_ms.is_none())
+        else {
+            return false;
+        };
+        r.stable(at);
+        self.recovery_event(st, id, "stable", json!({}));
+        true
+    }
+
     /// Once a second: a relaunched program that has stayed up long enough is stable.
     pub(crate) fn recovery_tick(&self) {
         let waiting = |t: &crate::terminals::Terminal| {
@@ -153,11 +170,13 @@ impl Core {
         let mut st = self.lock();
         let mut changed = false;
         for id in ids {
-            let Some(t) = st.reg.terminals.get_mut(&id).filter(|t| waiting(t)) else { continue };
-            if t.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= stable_after) {
-                t.recovery.as_mut().expect("waiting").stable(now);
-                self.recovery_event(&mut st, id, "stable", json!({}));
-                changed = true;
+            let elapsed = st
+                .reg
+                .terminals
+                .get(&id)
+                .is_some_and(|t| t.program_started_ms.is_some_and(|at| now.saturating_sub(at) >= stable_after));
+            if elapsed {
+                changed |= self.recovery_stable(&mut st, id, now);
             }
         }
         if changed {

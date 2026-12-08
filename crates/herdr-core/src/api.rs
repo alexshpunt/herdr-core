@@ -112,6 +112,9 @@ methods! { Ctx<'_>;
     "terminal.exit_fallback" => exit_fallback::terminal_exit_fallback, exit_fallback::Params => Public,
         "Linux kept root: set the same-PTY exit fallback, clear it with null, or omit the field to refresh the root's current folder before exiting.",
         errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "unsupported", "asleep"];
+    "terminal.recovery_ready" => exit_fallback::terminal_recovery_ready, exit_fallback::ReadyParams => Public,
+        "Linux kept root: confirm that this launch is ready to exit without a recovery retry. Requires an armed exit fallback and the current root's PID and private launch scope. Does not release an input fence.",
+        errors ["not_found", "machine_unknown", "unavailable", "invalid_params", "unsupported"];
     "terminal.input_fence" => input_fence::terminal_input_fence, input_fence::Params => Empty,
         "Fence PTY input for a kept Linux process replacing itself in place. Local terminal owner only. Prepare inserts a marker after already forwarded bytes, commit requires its receipt, and ready releases a committed fence.",
         errors ["not_found", "unavailable", "invalid_params"];
@@ -258,6 +261,7 @@ async fn hello(core: Ctx<'_>, p: HelloParams) -> Result<HelloResult, RpcError> {
             .iter()
             .copied()
             .chain(crate::platform::EXIT_FALLBACK_SUPPORTED.then_some(crate::exit_fallback::FEATURE))
+            .chain(crate::platform::EXIT_FALLBACK_SUPPORTED.then_some(crate::exit_fallback::READY_FEATURE))
             .map(str::to_owned)
             .collect(),
         login_session: core.login_session,

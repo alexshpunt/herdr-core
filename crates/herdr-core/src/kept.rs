@@ -234,7 +234,6 @@ impl Core {
         if let Some(r) = &mut t.recovery {
             r.launching(now);
         }
-        t.exit_fallback_started = None;
         let exit_fallback =
             t.exit_fallback.as_ref().filter(|_| crate::platform::EXIT_FALLBACK_SUPPORTED).map(|record| {
                 let delay = if recovering { pass.stable_after_ms } else { 0 };

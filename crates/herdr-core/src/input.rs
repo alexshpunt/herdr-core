@@ -402,7 +402,7 @@ impl Core {
         let (queue, sends, root) = {
             let mut st = self.lock();
             st.check_input_fence(id)?;
-            let root = st.reg.terminals.get(&id).and_then(|t| t.exit_fallback_started);
+            let root = st.reg.terminals.get(&id).map_or(0, |t| t.fallback_epoch);
             (st.queues.entry(id).or_default().clone(), st.sends.entry(id).or_default().clone(), root)
         };
         let _send_turn = if submits { Some(sends.lock().await) } else { None };
@@ -437,7 +437,7 @@ impl Core {
                     if !t.is_live() {
                         return Err(finished());
                     }
-                    if t.exit_fallback_started != root {
+                    if t.fallback_epoch != root {
                         return Err(root_replaced());
                     }
                     let left = st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, submits, draft));
@@ -530,14 +530,14 @@ impl Core {
     ) -> Result<Sent, RpcError> {
         let root = if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
-            t.exit_fallback_started
+            t.fallback_epoch
         } else {
-            None
+            0
         };
         self.settle(id).await?;
         let (status, turn, reported) = self
             .type_in(id, quiet(), true, |st, t| {
-                if t.exit_fallback_started != root {
+                if t.fallback_epoch != root {
                     return Err(root_replaced());
                 }
                 let word = state_word(t);

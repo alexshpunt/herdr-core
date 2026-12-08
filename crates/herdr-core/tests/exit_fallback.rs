@@ -10,7 +10,7 @@ fn start(s: &Session) -> Value {
         1,
         "terminal.run",
         json!({
-            "argv": ["/bin/sh", "-c", "cd \"$1\"; tty > \"$2\"; echo root-history; read -r code; exit \"$code\"", "fixture", s.root.join("last"), s.root.join("tty")],
+            "argv": ["/bin/sh", "-c", "cd \"$1\"; tty > \"$2\"; printf %s \"$HC_SCOPE\" > \"$3\"; echo root-history; read -r code; exit \"$code\"", "fixture", s.root.join("last"), s.root.join("tty"), s.root.join("scope")],
             "env": {"ONLY_IN_ROOT": "yes"},
             "keep": true,
             "bg": true,
@@ -215,6 +215,10 @@ fn commit_preserves_in_place_exec_and_routes_handoff_death_to_recovery() {
         );
         assert_eq!(reply["result"], json!({}), "{reply}");
     }
+    let ready = report_ready(&s, terminal, &before["pid"], &scope);
+    assert_eq!(ready["result"]["pid"], before["pid"], "{ready}");
+    let refused = rpc.call(3, "terminal.send", json!({"terminal": terminal, "text": "still fenced"}));
+    assert_eq!(refused["error"]["data"]["kind"], "unavailable", "{refused}");
     let pid = before["pid"].as_i64().unwrap() as i32;
     assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
     wait_until("recovery, not the fallback shell", || text(&s, terminal).contains("fenced-recovery"));
@@ -257,4 +261,180 @@ fn raw_alternate_screen_does_not_leave_the_replacement_looking_like_the_old_root
     assert!(after["status"].is_null());
     assert_eq!(after["reported"], false);
     assert_ne!(after["title"], "old-root");
+}
+
+fn report_ready(s: &Session, terminal: &str, pid: &Value, scope: &str) -> Value {
+    s.connect().call(1, "terminal.recovery_ready", json!({"terminal": terminal, "pid": pid, "scope": scope}))
+}
+
+fn recovery_fixture() -> (Session, String, Value, String, String) {
+    let (s, original) = fixture();
+    let terminal = original["address"].as_str().unwrap().to_owned();
+    let scope_file = s.root.join("recovery-scope");
+    let tty_file = s.root.join("recovery-tty");
+    let command = json!([
+        "/bin/sh",
+        "-c",
+        "cd \"$1\"; tty > \"$2\"; printf %s \"$HC_SCOPE\" > \"$3\"; echo recovery-root; read -r code; exit \"$code\"",
+        "fixture",
+        s.root.join("last"),
+        tty_file,
+        scope_file,
+    ]);
+    let reply = s.connect().call(1, "terminal.keep", json!({"terminal": terminal, "recover": {"command": command}}));
+    assert!(reply["result"]["recovery"].is_object(), "{reply}");
+    kill_holder(&s);
+    wait_until("recovered root ready to receive input", || {
+        let rec = get(&s, &terminal);
+        rec["pid"].is_number() && rec["pid"] != original["pid"] && text(&s, &terminal).contains("recovery-root")
+    });
+    let current = get(&s, &terminal);
+    assert_eq!(current["recovery"]["state"], "running");
+    assert!(current["recovery"]["stable_since_ms"].is_null(), "{current}");
+    let scope = std::fs::read_to_string(scope_file).unwrap();
+    let tty = std::fs::read_to_string(tty_file).unwrap().trim().to_owned();
+    (s, terminal, current, scope, tty)
+}
+
+fn kill_holder(s: &Session) {
+    let holder = s.json(&["server", "status"])["holder"]["pid"].as_i64().unwrap() as i32;
+    assert_eq!(unsafe { libc::kill(holder, libc::SIGKILL) }, 0);
+}
+
+fn ready_replacement(signal: Option<i32>, restart: bool) {
+    let (s, terminal, current, scope, tty) = recovery_fixture();
+    let mut viewer = framed::Viewer::attach(&s, &terminal, 100, 25, json!({}));
+    viewer.shows("recovery-root");
+    let wrong = report_ready(&s, &terminal, &current["pid"], "wrong-scope");
+    assert_eq!(wrong["error"]["data"]["kind"], "invalid_params", "{wrong}");
+    let wrong_pid = json!(current["pid"].as_u64().unwrap() + 1);
+    let wrong = report_ready(&s, &terminal, &wrong_pid, &scope);
+    assert_eq!(wrong["error"]["data"]["kind"], "invalid_params", "{wrong}");
+
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": terminal}));
+    let ack = report_ready(&s, &terminal, &current["pid"], &scope);
+    let stable_since = &ack["result"]["recovery"]["stable_since_ms"];
+    assert!(stable_since.is_number(), "{ack}");
+    let stable = next_event(&mut events, |e| e["params"]["type"] == "recovery.stable");
+    assert_eq!(&stable["params"]["data"]["stable_since_ms"], stable_since);
+    assert_eq!(
+        report_ready(&s, &terminal, &current["pid"], &scope)["result"]["recovery"]["stable_since_ms"],
+        *stable_since
+    );
+
+    if restart {
+        s.json(&["server", "restart"]);
+        assert_eq!(get(&s, &terminal)["recovery"]["stable_since_ms"], *stable_since);
+        assert_eq!(get(&s, &terminal)["pid"], current["pid"]);
+    }
+    let pid = current["pid"].as_i64().unwrap() as i32;
+    let code = if let Some(signal) = signal {
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+        None
+    } else {
+        viewer.typed(b"0\r");
+        Some(0)
+    };
+    wait_until("fallback shell adopted", || get(&s, &terminal)["exit_fallback_started"].is_object());
+    let after = get(&s, &terminal);
+    assert_ne!(after["pid"], pid);
+    assert_eq!(after["state"], "live");
+    assert_eq!(after["address"], current["address"]);
+    assert_eq!(after["cwd"], json!(s.root.join("last")));
+    assert!(after["recovery"].is_null());
+    assert_eq!(after["exit_fallback_started"], json!({"previous_pid": pid, "exit": {"code": code, "signal": signal}}));
+
+    let mut viewer = if restart { framed::Viewer::attach(&s, &terminal, 100, 25, json!({})) } else { viewer };
+    viewer.shows("recovery-root");
+    viewer.typed(b"printf 'shell-cwd:%s\\nshell-tty:%s\\n' \"$PWD\" \"$(tty)\"\r");
+    viewer.shows(&format!("shell-cwd:{}", s.root.join("last").display()));
+    viewer.shows(&format!("shell-tty:{tty}"));
+}
+
+#[test]
+fn ready_recovery_can_exit_zero_to_the_original_pty() {
+    ready_replacement(None, false);
+}
+
+#[test]
+fn ready_recovery_survives_core_restart_and_sigkill_to_the_original_pty() {
+    ready_replacement(Some(libc::SIGKILL), true);
+}
+
+#[test]
+fn recovery_that_exits_zero_before_ready_retries() {
+    let (s, terminal, current, _, _) = recovery_fixture();
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": terminal}));
+    s.json(&["send", &terminal, "0"]);
+    let failed = next_event(&mut events, |e| {
+        matches!(e["params"]["type"].as_str(), Some("recovery.failed" | "exit_fallback_started"))
+    });
+    assert_eq!(failed["params"]["type"], "recovery.failed", "{failed}");
+    assert_eq!(failed["params"]["data"]["error"]["exit_code"], 0);
+    wait_until("a fresh attempt runs", || {
+        let rec = get(&s, &terminal);
+        rec["pid"].is_number() && rec["pid"] != current["pid"] && rec["recovery"]["state"] == "running"
+    });
+    assert!(get(&s, &terminal)["exit_fallback_started"].is_null());
+}
+
+#[test]
+fn ready_is_discoverable_and_is_a_no_op_for_an_ordinary_root() {
+    let (s, before) = fixture();
+    let terminal = before["address"].as_str().unwrap();
+    let hello = s.connect().call(1, "hello", json!({}));
+    assert!(hello["result"]["features"].as_array().unwrap().iter().any(|f| f == "exit_fallback_ready"));
+    let scope = std::fs::read_to_string(s.root.join("scope")).unwrap();
+    let reply = report_ready(&s, terminal, &before["pid"], &scope);
+    assert_eq!(reply["result"]["pid"], before["pid"], "{reply}");
+    assert!(reply["result"]["recovery"].is_null(), "{reply}");
+    let reply = s.connect().call(1, "terminal.exit_fallback", json!({"terminal": terminal, "exit_fallback": null}));
+    assert!(reply["result"].is_object(), "{reply}");
+    let reply = report_ready(&s, terminal, &before["pid"], &scope);
+    assert_eq!(reply["error"]["data"]["kind"], "invalid_params", "{reply}");
+}
+
+#[test]
+fn the_fallback_fact_survives_holder_loss_until_a_new_recovery_policy() {
+    let (s, before) = fixture();
+    let terminal = before["address"].as_str().unwrap();
+    s.json(&["send", terminal, "0"]);
+    wait_until("fallback shell", || get(&s, terminal)["exit_fallback_started"].is_object());
+    let shell = get(&s, terminal);
+    let fact = &shell["exit_fallback_started"];
+    assert_eq!(fact["previous_pid"], before["pid"]);
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": terminal}));
+    kill_holder(&s);
+    let relaunch = next_event(&mut events, |e| e["params"]["type"] == "restarted");
+    let relaunched = &relaunch["params"]["data"];
+    assert_ne!(relaunched["pid"], shell["pid"]);
+    assert_eq!(relaunched["exit_fallback_started"], *fact);
+    assert_eq!(get(&s, terminal)["exit_fallback_started"], *fact);
+
+    s.json(&["keep", terminal, "--", "/bin/sh", "-c", "exec cat"]);
+    let keep = next_event(&mut events, |e| e["params"]["type"] == "keep");
+    assert_eq!(keep["params"]["data"].get("exit_fallback_started"), Some(&Value::Null));
+    assert!(get(&s, terminal)["exit_fallback_started"].is_null());
+    let restarted = s.json(&["restart", terminal]);
+    assert!(restarted["exit_fallback_started"].is_null());
+    assert!(restarted["recovery"].is_object());
+}
+
+#[test]
+fn core_restart_does_not_restore_a_fallback_fact_cleared_on_the_same_holder() {
+    let (s, before) = fixture();
+    let terminal = before["address"].as_str().unwrap();
+    s.json(&["send", terminal, "0"]);
+    wait_until("fallback shell", || get(&s, terminal)["exit_fallback_started"].is_object());
+    let shell = get(&s, terminal);
+    s.json(&["keep", terminal, "--", "/bin/sh", "-c", "exec cat"]);
+    assert!(get(&s, terminal)["exit_fallback_started"].is_null());
+    s.json(&["server", "restart"]);
+    let after = get(&s, terminal);
+    assert_eq!(after["pid"], shell["pid"]);
+    assert!(after["exit_fallback_started"].is_null());
+    assert!(after["recovery"].is_object());
 }

@@ -527,6 +527,16 @@ fn remote_misses_and_renames_keep_subscribers_on_the_current_machine() {
 }
 
 #[test]
+fn keep_events_clear_the_fallback_fact_only_with_explicit_null() {
+    let fact = json!({"previous_pid": 123, "exit": {"code": 0}});
+    let mut record = json!({"keep": true, "exit_fallback_started": fact});
+    apply(&mut record, "keep", &json!({"keep": true}));
+    assert_eq!(record["exit_fallback_started"], fact);
+    apply(&mut record, "keep", &json!({"keep": true, "exit_fallback_started": null}));
+    assert!(record.get("exit_fallback_started").is_none());
+}
+
+#[test]
 fn the_line_lost_notice_shows_even_if_the_line_dropped_mid_sequence() {
     let mut peer = ghostty_vt::Terminal::new(48, 3, 1 << 20);
     peer.write(b"top-row\r\nsecond-row\r\nbottom-row");
