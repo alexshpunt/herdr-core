@@ -828,6 +828,10 @@ impl Core {
                 t.reason = None;
                 t.exit_code = None;
                 t.signal = None;
+                // Only a confirmed recovery launch supersedes the fallback shell's history.
+                if t.recovering {
+                    t.exit_fallback_started = None;
+                }
                 let created = t.clone();
                 let public = serde_json::to_value(crate::terminals::Public(created.clone())).unwrap_or_default();
                 self.emit(st, if restarted { "restarted" } else { "created" }, id, public);

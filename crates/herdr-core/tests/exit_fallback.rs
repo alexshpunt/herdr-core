@@ -397,7 +397,7 @@ fn ready_is_discoverable_and_is_a_no_op_for_an_ordinary_root() {
 }
 
 #[test]
-fn the_fallback_fact_survives_holder_loss_until_a_new_recovery_policy() {
+fn the_fallback_fact_survives_shell_relaunch_and_foreground_child_policy_updates() {
     let (s, before) = fixture();
     let terminal = before["address"].as_str().unwrap();
     s.json(&["send", terminal, "0"]);
@@ -414,27 +414,57 @@ fn the_fallback_fact_survives_holder_loss_until_a_new_recovery_policy() {
     assert_eq!(relaunched["exit_fallback_started"], *fact);
     assert_eq!(get(&s, terminal)["exit_fallback_started"], *fact);
 
-    s.json(&["keep", terminal, "--", "/bin/sh", "-c", "exec cat"]);
-    let keep = next_event(&mut events, |e| e["params"]["type"] == "keep");
-    assert_eq!(keep["params"]["data"].get("exit_fallback_started"), Some(&Value::Null));
-    assert!(get(&s, terminal)["exit_fallback_started"].is_null());
+    // Run hc as a foreground child of the shell, without replacing the root.
+    let bin = s.bin.to_str().unwrap().replace('\'', "'\\''");
+    let command = ["/bin/sh", "-c", "exec cat"];
+    s.json(&["send", terminal, &format!("'{bin}' keep {terminal} -- /bin/sh -c 'exec cat'")]);
+    let armed = next_event(&mut events, |e| e["params"]["type"] == "keep");
+    assert_eq!(armed["params"]["data"]["recover"], json!(command));
+    let after = get(&s, terminal);
+    assert_eq!(after["pid"], relaunched["pid"]);
+    assert_eq!(after["exit_fallback_started"], *fact);
+    assert!(armed["params"]["data"].get("exit_fallback_started").is_none());
+
+    s.json(&["send", terminal, &format!("'{bin}' keep {terminal} --no-recover")]);
+    let forgotten = next_event(&mut events, |e| e["params"]["type"] == "keep");
+    assert!(forgotten["params"]["data"]["recover"].is_null());
+    let after = get(&s, terminal);
+    assert_eq!(after["pid"], relaunched["pid"]);
+    assert!(after["recovery"].is_null());
+    assert_eq!(after["exit_fallback_started"], *fact);
+
+    let armed = s.json(&[&["keep", terminal, "--"], command.as_slice()].concat());
+    assert_eq!(armed["exit_fallback_started"], *fact);
     let restarted = s.json(&["restart", terminal]);
+    assert!(restarted["pid"].is_number());
+    assert_ne!(restarted["pid"], relaunched["pid"]);
     assert!(restarted["exit_fallback_started"].is_null());
-    assert!(restarted["recovery"].is_object());
+    assert_eq!(restarted["recovery"]["command"], json!(command));
 }
 
 #[test]
-fn core_restart_does_not_restore_a_fallback_fact_cleared_on_the_same_holder() {
+fn the_fallback_fact_survives_core_restart_until_a_recovery_program_launches() {
     let (s, before) = fixture();
     let terminal = before["address"].as_str().unwrap();
     s.json(&["send", terminal, "0"]);
     wait_until("fallback shell", || get(&s, terminal)["exit_fallback_started"].is_object());
     let shell = get(&s, terminal);
-    s.json(&["keep", terminal, "--", "/bin/sh", "-c", "exec cat"]);
-    assert!(get(&s, terminal)["exit_fallback_started"].is_null());
+    let command = ["/bin/sh", "-c", "exec cat"];
+    s.json(&[&["keep", terminal, "--"], command.as_slice()].concat());
     s.json(&["server", "restart"]);
     let after = get(&s, terminal);
     assert_eq!(after["pid"], shell["pid"]);
-    assert!(after["exit_fallback_started"].is_null());
-    assert!(after["recovery"].is_object());
+    assert_eq!(after["exit_fallback_started"], shell["exit_fallback_started"]);
+    assert_eq!(after["recovery"]["command"], json!(command));
+
+    let mut events = s.connect();
+    events.call(1, "events.subscribe", json!({"terminal": terminal}));
+    kill_holder(&s);
+    let relaunch = next_event(&mut events, |e| e["params"]["type"] == "restarted");
+    let recovered = &relaunch["params"]["data"];
+    assert!(recovered["pid"].is_number());
+    assert_ne!(recovered["pid"], shell["pid"]);
+    assert_eq!(recovered["argv"], json!(command));
+    assert!(recovered.get("exit_fallback_started").is_none());
+    assert!(get(&s, terminal)["exit_fallback_started"].is_null());
 }

@@ -66,9 +66,10 @@ exec alone does not consume the record.
 The shell's start clears the old recovery command and status. Attached
 viewers stay open. The `exit_fallback_started` event carries the new terminal
 record and the old exit status. On reconnect, the same-named terminal field
-identifies the old exit and its previous PID. Automatic relaunch after
-holder loss preserves that fact; a successful wake/restart or a new recovery
-policy set with `terminal.keep` clears it.
+identifies the old exit and its previous PID. Changing or forgetting a recovery
+policy with `terminal.keep` leaves the fact in place. Core restart and
+automatic shell respawn after holder loss also preserve it. A successful
+recovery-command launch, explicit restart or wake clears it.
 
 A Linux target with `exit_fallback_ready` also accepts
 `terminal.recovery_ready {terminal, pid, scope}`. Call it once the recovered
@@ -206,10 +207,10 @@ Each event's `data`, and how to apply it to a snapshot:
 |---|---|---|
 | `created` | the whole `Terminal` record | add it |
 | `lost` | `{reason, exit_code, signal, finished_ms: null}` | kept terminal remains `live`; set these, clear `pid` and drop `foreground` |
-| `restarted` | the whole `Terminal` record | replace it; reattach to the new shell |
+| `restarted` | the whole `Terminal` record | replace it; reattach to the relaunched terminal |
 | `exit_fallback` | `{exit_fallback}`, null when disarmed | set or drop the exit policy |
 | `exit_fallback_started` | `{record, exit}`, where `record` is the new live `Terminal` and `exit` has the old root's `code` and `signal` | replace the record; keep the existing streams |
-| `keep` | `{keep, recover, exit_fallback_started?}` | set `keep`; when supplied, set `recover` or drop it if null; explicit `exit_fallback_started: null` clears that fact |
+| `keep` | `{keep, recover}` | set `keep`; when supplied, set `recover` or drop it if null; leave `exit_fallback_started` unchanged |
 | `recovery.armed` | `{revision, command, folder, env_keys, state, attempts, ...}`: the record was set or changed (key names of `env`, never values) | set `recovery` (and `recover` = `command`); `terminal.get` has the values |
 | `recovery.cleared` | `{reason, revision}`: `keep_off`, `forgotten`, `killed` or `exited` | drop `recovery` and `recover` |
 | `recovery.attempt` | `{attempt, command, folder, env_keys, state, ...}`: a relaunch is about to start | set `recovery.state: "launching"` |

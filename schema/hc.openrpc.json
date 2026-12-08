@@ -1391,7 +1391,7 @@
                 "type": "null"
               }
             ],
-            "description": "The previous root's exit. Survives automatic replacement of a lost fallback shell."
+            "description": "The previous root's exit. Survives keep policy changes and automatic shell respawn.\nA successful recovery launch, explicit restart or wake clears it."
           },
           "finished_ms": {
             "format": "uint64",
@@ -2067,7 +2067,7 @@
                 "type": "null"
               }
             ],
-            "description": "The previous root's exit. Survives automatic replacement of a lost fallback shell."
+            "description": "The previous root's exit. Survives keep policy changes and automatic shell respawn.\nA successful recovery launch, explicit restart or wake clears it."
           },
           "finished_ms": {
             "format": "uint64",

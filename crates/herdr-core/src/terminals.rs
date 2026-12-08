@@ -42,7 +42,8 @@ pub struct Terminal {
     /// Linux only: replace this kept root's next unexpected exit with a shell on the same PTY.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_fallback: Option<crate::exit_fallback::Record>,
-    /// The previous root's exit. Survives automatic replacement of a lost fallback shell.
+    /// The previous root's exit. Survives keep policy changes and automatic shell respawn.
+    /// A successful recovery launch, explicit restart or wake clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_fallback_started: Option<crate::exit_fallback::Started>,
     /// Rejects input queued before a same-PTY switch, independently of the public exit fact.

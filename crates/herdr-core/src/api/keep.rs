@@ -62,17 +62,12 @@ pub(super) async fn terminal_keep(core: Ctx<'_>, p: KeepParams) -> Result<Public
                 armed = t.arm_recovery_command(command);
             }
         }
-        let cleared_fallback = armed && t.exit_fallback_started.take().is_some();
         let lost = (!p.keep && t.holder.is_none()).then(|| t.reason.clone().unwrap_or_else(|| "holder_lost".into()));
         let recover = t.recover_argv().cloned();
         if let Some(pid) = disarm {
             st.control_fallback(id, pid, proto::FallbackAction::Set(None));
         }
-        let mut data = json!({"keep": p.keep, "recover": recover});
-        if cleared_fallback {
-            data["exit_fallback_started"] = serde_json::Value::Null;
-        }
-        core.emit(&mut st, "keep", id, data);
+        core.emit(&mut st, "keep", id, json!({"keep": p.keep, "recover": recover}));
         if armed {
             core.recovery_armed(&mut st, id);
         }

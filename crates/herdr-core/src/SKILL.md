@@ -161,6 +161,13 @@ still resize the terminal normally. `display: {fg, bg, cursor, cell}` (as in
 `terminal.attach`) likewise answers the program's color and cell-size queries
 from its start, before any viewer attaches.
 For same-PTY shell replacement on Linux, see `terminal.exit_fallback` in `hc schema`.
+A target with `exit_fallback_ready` lets a recovered application call
+`terminal.recovery_ready {terminal, pid, scope}` as soon as it can safely exit to
+the fallback shell. Read the root PID with `terminal.get` and take `terminal`
+and `scope` from `HC_TERMINAL_ID` and `HC_SCOPE`.
+The `exit_fallback_started` field identifies the root that the shell replaced.
+It survives changes to the recovery policy and automatic shell respawn.
+A successful recovery launch, explicit restart or wake clears it.
 
 ```sh
 hc run cargo test                  # wait, stream output, return its exit code

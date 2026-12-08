@@ -113,8 +113,7 @@ impl Core {
             t.pid = Some(started.pid);
             return true;
         }
-        // The holder retains the switch for adoption, even if a caller has since
-        // set a new recovery policy and cleared the public fact.
+        // The holder keeps the switch in its welcome. Don't reapply it on Core restart.
         if t.pid == Some(started.pid) {
             st.control_fallback(id, started.pid, FallbackAction::AcceptInput);
             return false;
