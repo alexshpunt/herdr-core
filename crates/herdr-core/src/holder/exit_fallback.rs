@@ -188,6 +188,7 @@ impl Term {
         self.pid = child.id();
         self.cwd = cwd;
         self.root_exited = false;
+        self.fallback.pause = None;
         self.fallback.ready = None;
         self.processes.clear();
         Ok(Some(child))

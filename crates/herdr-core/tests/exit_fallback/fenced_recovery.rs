@@ -152,8 +152,24 @@ fn inherited_fence_allows_fallback(signal: Option<i32>) {
     viewer.typed(b"printf 'shell-cwd:%s\\nshell-tty:%s\\n' \"$PWD\" \"$(tty)\"\r");
     viewer.shows(&format!("shell-cwd:{}", s.root.join("last").display()));
     viewer.shows(&format!("shell-tty:{tty}"));
+    if signal.is_none() {
+        let reply = s.connect().call(
+            1,
+            "terminal.exit_fallback",
+            json!({
+                "terminal": terminal, "exit_fallback": {"argv": ["/bin/sh", "-i"], "env_policy": "login"},
+            }),
+        );
+        assert!(reply["result"]["exit_fallback"].is_object(), "{reply}");
+        viewer.typed(b"exit\r");
+        let second_exit = next_event(&mut events, |e| {
+            matches!(e["params"]["type"].as_str(), Some("exit_fallback_started" | "finished" | "lost"))
+        });
+        assert_eq!(second_exit["params"]["type"], "exit_fallback_started", "{second_exit}");
+        assert_eq!(get(s, terminal)["exit_fallback_started"]["previous_pid"], after["pid"]);
+    }
     viewer.typed(b"exit\r");
-    wait_until("fallback shell exits without a second spawn", || get(s, terminal)["state"] == "finished");
+    wait_until("fallback shell exits without another replacement", || get(s, terminal)["state"] == "finished");
 }
 
 #[test]
