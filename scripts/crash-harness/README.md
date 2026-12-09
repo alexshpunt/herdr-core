@@ -1,6 +1,6 @@
 # Crash harness
 
-The root-cause report and the recovery contract that came out of it are in `crash-report-lpt-2247.md` next to this file.
+The harness exercises recovery behavior for the LPT-2247 crash.
 
 Reproduces what happens to kept Pi terminals when the Core (and its holder) die, the machine restarts, or the Core
 restarts repeatedly. It runs an isolated Core in a scratch tree, starts a fleet of real Pi processes against a fake
