@@ -1,5 +1,5 @@
 # Build-only artifacts for any branch; never signs or publishes a release.
-name: windows build
+name: branch builds
 
 on:
   push:
