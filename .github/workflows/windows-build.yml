@@ -1,0 +1,127 @@
+# Build-only artifacts for any branch; never signs or publishes a release.
+name: branch builds
+
+on:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_TOOLCHAIN: 1.95.0
+  ZIG_VERSION: 0.16.0
+  TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: ${{ env.TARGET }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-${{ env.TARGET }}-release
+          cache-workspace-crates: true
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ env.TARGET }} -p herdr-core
+      - name: Assemble and describe artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = "target/$env:TARGET/release/herdr-core.exe"
+          & $bin --version
+          if ($LASTEXITCODE) { throw 'core does not run' }
+          New-Item -ItemType Directory -Force stage/THIRD-PARTY-NOTICES | Out-Null
+          Copy-Item $bin stage/
+          Copy-Item LICENSE stage/
+          Copy-Item crates/herdr-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/herdr-core.txt
+          scripts/fetch-conpty.ps1 -Dest stage
+          Copy-Item distribution/windows/* stage/THIRD-PARTY-NOTICES/
+          $root = (Resolve-Path stage).Path
+          $files = [ordered]@{}
+          Get-ChildItem -File -Recurse stage | Sort-Object FullName | ForEach-Object {
+            $relative = [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/')
+            $files[$relative] = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+          }
+          $manifest = [ordered]@{
+            repo = $env:GITHUB_REPOSITORY
+            branch = $env:GITHUB_REF_NAME
+            commit = $env:GITHUB_SHA
+            run_id = $env:GITHUB_RUN_ID
+            toolchain = "rust $env:RUST_TOOLCHAIN; zig $env:ZIG_VERSION; $env:TARGET"
+            files = $files
+          }
+          [IO.File]::WriteAllText("$root/manifest.json", ($manifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-build
+          path: stage/
+          if-no-files-found: error
+          retention-days: 14
+
+  linux-build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-unknown-linux-gnu
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fork-x86_64-unknown-linux-gnu-release
+          cache-workspace-crates: true
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+      - name: Build
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p herdr-core
+      - name: Assemble and describe artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=target/x86_64-unknown-linux-gnu/release/herdr-core
+          "$bin" --version
+          mkdir -p stage/THIRD-PARTY-NOTICES
+          cp "$bin" LICENSE stage/
+          cp crates/herdr-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/herdr-core.txt
+          python3 -c '
+          import hashlib, json, os, pathlib
+          root = pathlib.Path("stage")
+          files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in sorted(root.rglob("*")) if p.is_file()}
+          manifest = {"repo": os.environ["GITHUB_REPOSITORY"], "branch": os.environ["GITHUB_REF_NAME"],
+                      "commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+                      "toolchain": "rust {}; zig {}; x86_64-unknown-linux-gnu".format(os.environ["RUST_TOOLCHAIN"], os.environ["ZIG_VERSION"]),
+                      "files": files}
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-build
+          path: stage/
+          if-no-files-found: error
+          retention-days: 14
