@@ -491,6 +491,11 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   tokens, including detached programs; Windows keeps job-object cleanup.
   Terminals kept alive through an update retain their old holder's behavior
   until recreated.
+- For Windows test isolation, set `HC_NO_REGISTRY_ENV=1` on the Core to skip
+  registry refresh for new programs. Any non-empty value except `0` enables it.
+  An implicit start keeps the switch but still rebuilds the Core's own startup
+  environment; use an explicit start to preserve exact scratch paths. The switch
+  has no effect on Linux or macOS.
 - Never `hc server stop` or restart the user's core unless asked. It affects
   every terminal. Tests need their own `HC_SESSION` and scratch XDG paths.
 - Errors are `{error: {kind, message, hint}}` on stderr. Exit codes include

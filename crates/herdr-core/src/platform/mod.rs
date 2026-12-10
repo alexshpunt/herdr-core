@@ -88,6 +88,7 @@ const CORE_INPUTS: &[&str] = &[
     "HC_SESSION",
     "HC_SOCKET",
     "HC_INSTALL_DIR",
+    "HC_NO_REGISTRY_ENV",
     "HERDR_RELEASES_URL",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -509,7 +510,7 @@ pub async fn program_env() -> std::collections::BTreeMap<String, String> {
         }
     }
     #[cfg(windows)]
-    {
+    if !std::env::var_os("HC_NO_REGISTRY_ENV").is_some_and(|value| !value.is_empty() && value != "0") {
         env = tokio::task::spawn_blocking(move || {
             if let Err(error) = windows_env::refresh(&mut env) {
                 eprintln!("cannot refresh Windows environment; using inherited settings: {error}");
