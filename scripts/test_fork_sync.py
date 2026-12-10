@@ -29,9 +29,55 @@ class ForkSync(unittest.TestCase):
         self.work = self.root / "work"
         git(self.root, "clone", str(self.fork), str(self.work))
         self.identity(self.work)
+        git(self.work, "switch", "-c", "develop")
         self.commit(self.work, "fork.txt", "fork support")
-        git(self.work, "push", "origin", "master")
-        self.before = git(self.fork, "rev-parse", "master")
+        git(self.work, "push", "origin", "develop")
+        self.before = git(self.fork, "rev-parse", "develop")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        fake_gh = self.bin / "gh"
+        fake_gh.write_text('''#!/usr/bin/env python3
+import json, os, subprocess, sys
+
+def git(*args):
+    return subprocess.check_output(["git", "--git-dir", os.environ["FAKE_FORK"], *args], text=True).strip()
+
+method, path = sys.argv[3:5]
+body = json.load(sys.stdin) if "--input" in sys.argv else None
+with open(os.environ["FAKE_LOG"], "a") as log:
+    log.write(json.dumps({"method": method, "path": path, "body": body}) + "\\n")
+branch = "automation/upstream-test"
+head = git("rev-parse", "refs/heads/" + branch)
+base = git("rev-parse", "refs/heads/develop")
+if method == "POST":
+    result = {"number": 1}
+elif method == "GET":
+    with open(os.environ["FAKE_LOG"]) as log:
+        gets = sum(json.loads(line)["method"] == "GET" for line in log)
+    head = os.environ.get("FAKE_HEAD_SHA", head)
+    base = os.environ.get("FAKE_BASE_SHA", base)
+    if gets > 1:
+        head = os.environ.get("FAKE_HEAD_AFTER_WAIT", head)
+        base = os.environ.get("FAKE_BASE_AFTER_WAIT", base)
+    pending = int(os.environ.get("FAKE_PENDING_GETS", "0"))
+    mergeable = None if gets <= pending else os.environ.get("FAKE_MERGEABLE", "true") == "true"
+    result = {"head": {"sha": head}, "base": {"sha": base}, "mergeable": mergeable}
+elif method == "PUT":
+    if body["sha"] != os.environ.get("FAKE_HEAD_AT_MERGE", head) or body["merge_method"] != "merge":
+        sys.exit(1)
+    env = {**os.environ, "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+           "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+    tree = git("rev-parse", head + "^{tree}")
+    merge = subprocess.check_output(["git", "--git-dir", os.environ["FAKE_FORK"], "commit-tree", tree,
+                                     "-p", base, "-p", head, "-m", "Merge PR"], env=env, text=True).strip()
+    git("update-ref", "refs/heads/develop", merge, base)
+    result = {"merged": True, "sha": merge}
+else:
+    sys.exit(1)
+print(json.dumps(result))
+''')
+        fake_gh.chmod(0o755)
+        self.log = self.root / "github.jsonl"
 
     def identity(self, repo):
         git(repo, "config", "user.email", "test@example.invalid")
@@ -42,8 +88,11 @@ class ForkSync(unittest.TestCase):
         git(repo, "add", file)
         git(repo, "commit", "-m", "fixture")
 
-    def sync(self, *args, ok=True):
-        result = subprocess.run(["python3", str(SCRIPT), *args], cwd=self.work, text=True, capture_output=True)
+    def sync(self, *args, ok=True, env_override=None):
+        env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
+               "GITHUB_REPOSITORY": "owner/fork", "FAKE_FORK": str(self.fork), "FAKE_LOG": str(self.log),
+               **(env_override or {})}
+        result = subprocess.run(["python3", str(SCRIPT), *args], cwd=self.work, text=True, capture_output=True, env=env)
         if ok:
             self.assertEqual(result.returncode, 0, result.stderr)
             return json.loads(result.stdout)
@@ -58,37 +107,123 @@ class ForkSync(unittest.TestCase):
     def remote_candidates(self):
         return git(self.fork, "for-each-ref", "--format=%(refname)", "refs/heads/automation/")
 
-    def test_verified_candidate_keeps_fork_changes_and_lands_by_fast_forward(self):
+    def test_verified_candidate_keeps_fork_changes_and_lands_through_a_pr(self):
+        master = git(self.fork, "rev-parse", "master")
         self.commit(self.upstream, "upstream.txt", "new upstream")
         candidate = self.prepare()
         self.assertTrue(candidate["changed"])
+        self.assertEqual(candidate["base_sha"], self.before)
         self.assertEqual(git(self.work, "show", candidate["sha"] + ":fork.txt"), "fork support")
-        self.assertEqual(git(self.fork, "rev-parse", "master"), self.before)
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
         self.assertEqual(self.remote_candidates(), "", "prepare pushes nothing")
         self.publish(candidate)
-        self.assertEqual(git(self.fork, "rev-parse", candidate["branch"]), candidate["sha"])
-        landed = self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"])
+        landed = self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"], "--base-sha", candidate["base_sha"])
         self.assertTrue(landed["landed"])
-        self.assertEqual(git(self.fork, "rev-parse", "master"), candidate["sha"])
-        self.assertEqual(git(self.fork, "show", "master:upstream.txt"), "new upstream")
+        merge = git(self.fork, "rev-parse", "develop")
+        self.assertEqual(git(self.fork, "rev-list", "--parents", "-n1", merge).split(), [merge, self.before, candidate["sha"]])
+        self.assertEqual(git(self.fork, "show", "develop:upstream.txt"), "new upstream")
+        self.assertEqual(git(self.fork, "rev-parse", "master"), master)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([call["method"] for call in calls], ["POST", "GET", "PUT"])
+        self.assertEqual(calls[0]["body"]["base"], "develop")
+        self.assertEqual(calls[-1]["body"], {"sha": candidate["sha"], "merge_method": "merge"})
+        self.assertEqual(self.remote_candidates(), "")
+
+    def test_pr_base_or_head_change_prevents_merge(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        for key in ("FAKE_HEAD_SHA", "FAKE_BASE_SHA"):
+            with self.subTest(key=key):
+                self.log.unlink(missing_ok=True)
+                self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                          "--base-sha", candidate["base_sha"], ok=False, env_override={key: "0" * 40})
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+                self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
+
+    def test_waits_until_github_computes_mergeability(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        landed = self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                           "--base-sha", candidate["base_sha"], env_override={"FAKE_PENDING_GETS": "1"})
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertTrue(landed["landed"])
+        self.assertEqual([call["method"] for call in calls], ["POST", "GET", "GET", "PUT"])
+
+    def test_changes_while_waiting_for_mergeability_prevent_merge(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        for key in ("FAKE_HEAD_AFTER_WAIT", "FAKE_BASE_AFTER_WAIT"):
+            with self.subTest(key=key):
+                self.log.unlink(missing_ok=True)
+                self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                          "--base-sha", candidate["base_sha"], ok=False,
+                          env_override={"FAKE_PENDING_GETS": "1", key: "0" * 40})
+                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                self.assertEqual([call["method"] for call in calls], ["POST", "GET", "GET"])
+                self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
+
+    def test_mergeability_timeout_leaves_pr_open(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                  "--base-sha", candidate["base_sha"], ok=False, env_override={"FAKE_PENDING_GETS": "100"})
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([call["method"] for call in calls], ["POST"] + ["GET"] * 15)
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
+
+    def test_unmergeable_pr_is_not_merged(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                  "--base-sha", candidate["base_sha"], ok=False, env_override={"FAKE_MERGEABLE": "false"})
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
+
+    def test_head_changed_at_merge_is_rejected_by_github(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                  "--base-sha", candidate["base_sha"], ok=False, env_override={"FAKE_HEAD_AT_MERGE": "0" * 40})
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual(calls[-1]["body"]["sha"], candidate["sha"])
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
+
+    def test_remote_candidate_change_prevents_pr(self):
+        self.commit(self.upstream, "upstream.txt", "new upstream")
+        candidate = self.prepare()
+        self.publish(candidate)
+        self.commit(self.work, "extra.txt", "changed after verification")
+        git(self.work, "push", "origin", candidate["branch"])
+        self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"],
+                  "--base-sha", candidate["base_sha"], ok=False)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
 
     def test_no_upstream_change_creates_no_candidate(self):
         result = self.prepare()
         self.assertFalse(result["changed"])
-        self.assertEqual(git(self.fork, "rev-parse", "master"), self.before)
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), self.before)
         self.assertEqual(git(self.fork, "for-each-ref", "--format=%(refname)", "refs/heads/automation/"), "")
 
-    def test_conflict_does_not_change_remote_master(self):
+    def test_conflict_does_not_change_remote_develop(self):
         self.commit(self.work, "base.txt", "fork version")
-        git(self.work, "push", "origin", "master")
-        before = git(self.fork, "rev-parse", "master")
+        git(self.work, "push", "origin", "develop")
+        before = git(self.fork, "rev-parse", "develop")
         self.commit(self.upstream, "base.txt", "upstream version")
         self.prepare(ok=False)
-        self.assertEqual(git(self.fork, "rev-parse", "master"), before)
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), before)
 
     def conflict(self):
         self.commit(self.work, "base.txt", "fork version")
-        git(self.work, "push", "origin", "master")
+        git(self.work, "push", "origin", "develop")
         self.commit(self.upstream, "base.txt", "upstream version")
 
     def resolver(self, body):
@@ -158,7 +293,7 @@ class ForkSync(unittest.TestCase):
         self.commit(self.upstream, "space name.txt", "common")
         git(self.work, "pull", str(self.upstream), "master", "--no-rebase")
         self.commit(self.work, "space name.txt", "fork version")
-        git(self.work, "push", "origin", "master")
+        git(self.work, "push", "origin", "develop")
         self.commit(self.upstream, "space name.txt", "upstream version")
         resolver = self.resolver("Path('space name.txt').write_text('both versions')\n")
         candidate = self.sync("prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", "--resolver", resolver)
@@ -179,22 +314,24 @@ class ForkSync(unittest.TestCase):
 
     def test_a_resolver_that_leaves_markers_is_rejected(self):
         self.conflict()
-        before = git(self.fork, "rev-parse", "master")
+        before = git(self.fork, "rev-parse", "develop")
         resolver = self.resolver("pass\n")
         self.sync("prepare", "--upstream", str(self.upstream), "--branch", "automation/upstream-test", "--resolver", resolver, ok=False)
-        self.assertEqual(git(self.fork, "rev-parse", "master"), before)
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), before)
         self.assertEqual(git(self.fork, "for-each-ref", "--format=%(refname)", "refs/heads/automation/"), "")
 
-    def test_a_concurrent_master_change_is_not_overwritten(self):
+    def test_a_concurrent_develop_change_is_not_overwritten(self):
         self.commit(self.upstream, "upstream.txt", "new upstream")
         candidate = self.prepare()
         self.publish(candidate)
-        git(self.work, "switch", "master")
+        git(self.work, "switch", "develop")
         self.commit(self.work, "later.txt", "another task")
-        git(self.work, "push", "origin", "master")
-        before = git(self.fork, "rev-parse", "master")
-        self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"], ok=False)
-        self.assertEqual(git(self.fork, "rev-parse", "master"), before)
+        git(self.work, "push", "origin", "develop")
+        before = git(self.fork, "rev-parse", "develop")
+        self.sync("land", "--branch", candidate["branch"], "--sha", candidate["sha"], "--base-sha", candidate["base_sha"], ok=False)
+        self.assertEqual(git(self.fork, "rev-parse", "develop"), before)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertEqual([call["method"] for call in calls], ["POST", "GET"])
 
     def test_in_github_actions_a_failure_is_an_error_annotation_with_the_cause(self):
         self.conflict()

@@ -1,4 +1,4 @@
-# Verify the exact upstream merge before fast-forwarding the personal fork.
+# Verify the exact upstream merge before merging a PR into develop.
 name: fork sync upstream
 
 on:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 # Pushes use FORK_SYNC_TOKEN, a fine-grained token for this fork and herdr-app
-# (contents, workflows, actions): GITHUB_TOKEN may not push the upstream commits
+# (contents, workflows, actions, pull requests): GITHUB_TOKEN may not push upstream commits
 # that change .github/workflows. The merge job never holds it.
 permissions:
   contents: read
@@ -21,17 +21,18 @@ env:
 
 jobs:
   prepare:
-    if: github.repository == 'alexshpunt/herdr-core' && github.ref == 'refs/heads/master'
+    if: github.repository == 'alexshpunt/herdr-core' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     outputs:
       changed: ${{ steps.candidate.outputs.changed }}
       branch: ${{ steps.candidate.outputs.branch }}
       sha: ${{ steps.candidate.outputs.sha }}
+      base_sha: ${{ steps.candidate.outputs.base_sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: develop
           fetch-depth: 0
           submodules: true
           persist-credentials: false
@@ -56,7 +57,7 @@ jobs:
         if: steps.candidate.outputs.changed == 'true'
         env:
           BRANCH: ${{ steps.candidate.outputs.branch }}
-        run: git bundle create "$RUNNER_TEMP/candidate.bundle" "refs/heads/$BRANCH" ^refs/remotes/origin/master
+        run: git bundle create "$RUNNER_TEMP/candidate.bundle" "refs/heads/$BRANCH" ^refs/remotes/origin/develop
       - if: steps.candidate.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -72,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: develop
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -124,16 +125,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: master
+          ref: develop
           fetch-depth: 0
           persist-credentials: false
-      # A push with FORK_SYNC_TOKEN, unlike one with GITHUB_TOKEN, starts the
-      # master workflows itself, fork-release among them.
-      - name: Fast-forward only the verified candidate
+      # The owner token can open and merge a PR, but cannot bypass develop rules.
+      - name: Merge the verified candidate through a PR
         env:
           GH_TOKEN: ${{ secrets.FORK_SYNC_TOKEN }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
           SHA: ${{ needs.prepare.outputs.sha }}
+          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
         run: |
           gh auth setup-git
-          python3 scripts/fork-sync.py land --branch "$BRANCH" --sha "$SHA"
+          python3 scripts/fork-sync.py land --branch "$BRANCH" --sha "$SHA" --base-sha "$BASE_SHA"

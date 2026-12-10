@@ -1,13 +1,13 @@
-# Every master push and PR: native Windows clippy and tests.
+# Every master or develop push and PR: native Windows clippy and tests.
 #
-# Rust caches use one pinned toolchain and only master runs save, so PR
+# Rust caches use one pinned toolchain and only master and develop runs save, so PR
 # caches can't evict the ones everybody restores. libghostty-vt stays with
 # the workspace crates.
 name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [master, develop]
   # No paths-ignore here: CI is required to merge, so every PR needs it.
   pull_request:
   workflow_dispatch:
@@ -25,7 +25,7 @@ env:
   # File/line backtraces without full debug info: smaller target, faster cache.
   CARGO_PROFILE_DEV_DEBUG: "1"
   CARGO_PROFILE_TEST_DEBUG: "1"
-  SAVE_CACHES: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
+  SAVE_CACHES: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop') }}
   # Each test binary aborts if it runs this long (a hang, not a slow test):
   # 30 s on our machines; GitHub's runners are slower.
   HC_TEST_WATCHDOG_S: "120"
@@ -52,6 +52,10 @@ jobs:
           key: lint
           cache-bin: false
           save-if: ${{ env.SAVE_CACHES }}
+      - name: Test fork automation
+        run: |
+          python3 scripts/test_fork_sync.py
+          python3 scripts/test_fork_release.py
       - run: cargo fmt --all -- --check
       # Advisories (RustSec), licenses, sources: deny.toml.
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
