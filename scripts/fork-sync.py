@@ -7,6 +7,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 
 def git(*args, check=True):
@@ -50,7 +51,8 @@ def resolve_conflicts(command):
 
 def prepare(args):
     """Merge upstream into a local candidate branch. Needs no credentials: publish pushes it."""
-    git("fetch", "--no-tags", args.upstream, args.base)
+    base_sha = git("rev-parse", "HEAD").stdout.strip()
+    git("fetch", "--no-tags", args.upstream, args.upstream_base)
     upstream = git("rev-parse", "FETCH_HEAD").stdout.strip()
     if ancestor(upstream, "HEAD"):
         return {"changed": False}
@@ -61,7 +63,7 @@ def prepare(args):
             raise RuntimeError(merged.stderr.strip() or merged.stdout.strip())
         resolve_conflicts(args.resolver)
     sha = git("rev-parse", "HEAD").stdout.strip()
-    return {"changed": True, "branch": args.branch, "sha": sha}
+    return {"changed": True, "branch": args.branch, "sha": sha, "base_sha": base_sha}
 
 
 def publish(args):
@@ -74,34 +76,68 @@ def publish(args):
     return {"published": True, "branch": args.branch, "sha": args.sha}
 
 
+def github_api(method, path, body=None):
+    """Call the repository API with the workflow's GitHub credentials."""
+    repository = os.environ.get("GITHUB_REPOSITORY")
+    if not repository or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise RuntimeError("GITHUB_REPOSITORY must name the fork")
+    command = ["gh", "api", "--method", method, f"repos/{repository}/{path}"]
+    if body is not None:
+        command.extend(["--input", "-"])
+    result = subprocess.run(command, input=json.dumps(body) if body is not None else None,
+                            text=True, capture_output=True)
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or result.stdout.strip())
+    return json.loads(result.stdout)
+
+
 def land(args):
-    if not re.fullmatch(r"[0-9a-f]{40,64}", args.sha):
-        raise RuntimeError("The verified candidate must be a full commit SHA")
+    if not re.fullmatch(r"[0-9a-f]{40,64}", args.sha) or not re.fullmatch(r"[0-9a-f]{40,64}", args.base_sha):
+        raise RuntimeError("The verified candidate and base must be full commit SHAs")
     git("fetch", "--no-tags", "origin",
         f"refs/heads/{args.base}:refs/remotes/origin/{args.base}",
         f"refs/heads/{args.branch}:refs/remotes/origin/{args.branch}")
     candidate = git("rev-parse", "refs/remotes/origin/" + args.branch).stdout.strip()
     if candidate != args.sha:
         raise RuntimeError("The candidate changed after verification")
-    base = "refs/remotes/origin/" + args.base
-    if not ancestor(base, candidate):
-        raise RuntimeError("Master changed after preparation; prepare and verify a new candidate")
-    git("switch", "--detach", base)
-    git("merge", "--ff-only", candidate)
-    git("push", "origin", "HEAD:refs/heads/" + args.base)
-    cleanup = git("push", "origin", "--delete", args.branch, check=False)
+    if not ancestor(args.base_sha, candidate):
+        raise RuntimeError("The verified candidate does not include its recorded base")
+
+    pull = github_api("POST", "pulls", {"title": "Sync upstream into develop", "head": args.branch,
+                                       "base": args.base, "body": f"Verified upstream candidate: {args.sha}"})
+    number = pull["number"]
+    for attempt in range(15):
+        pull = github_api("GET", f"pulls/{number}")
+        if pull["head"]["sha"] != args.sha or pull["base"]["sha"] != args.base_sha:
+            raise RuntimeError(f"PR #{number} changed after verification; do not merge it")
+        if pull["mergeable"] is False:
+            raise RuntimeError(f"PR #{number} is not mergeable; resolve it manually")
+        if pull["mergeable"] is True:
+            break
+        if attempt < 14:
+            time.sleep(2)
+    else:
+        raise RuntimeError(f"GitHub did not compute mergeability for PR #{number} in time")
+    # The API guards the head atomically, but does not offer a base-SHA guard.
+    merged = github_api("PUT", f"pulls/{number}/merge", {"sha": args.sha, "merge_method": "merge"})
+    if not merged.get("merged"):
+        raise RuntimeError(f"PR #{number} was not merged")
+    cleanup = git("push", f"--force-with-lease=refs/heads/{args.branch}:{args.sha}",
+                  "origin", f":refs/heads/{args.branch}", check=False)
     if cleanup.returncode:
         print("The merge landed, but candidate branch cleanup failed: " + cleanup.stderr.strip(), file=sys.stderr)
-    return {"landed": True, "sha": candidate, "branchDeleted": cleanup.returncode == 0}
+    return {"landed": True, "sha": candidate, "branchDeleted": cleanup.returncode == 0, "pull": number}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "publish", "land"])
     parser.add_argument("--upstream", default="https://github.com/herdrdev/herdr-core.git")
-    parser.add_argument("--base", default="master")
+    parser.add_argument("--upstream-base", default="master")
+    parser.add_argument("--base", default="develop")
     parser.add_argument("--branch", required=True)
     parser.add_argument("--sha")
+    parser.add_argument("--base-sha")
     parser.add_argument("--resolver", help="command that resolves merge conflicts in the working tree; its result is checked and committed")
     args = parser.parse_args()
     if not args.branch.startswith("automation/upstream-"):
@@ -110,6 +146,8 @@ def main():
     git("check-ref-format", "--branch", args.base)
     if args.action != "prepare" and not args.sha:
         parser.error(args.action + " requires --sha")
+    if args.action == "land" and not args.base_sha:
+        parser.error("land requires --base-sha")
     clean()
     print(json.dumps({"prepare": prepare, "publish": publish, "land": land}[args.action](args)))
 

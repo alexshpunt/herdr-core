@@ -38,7 +38,7 @@ jobs:
           key: fork-${{ env.TARGET }}-release
           cache-workspace-crates: true
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' }}
       - name: Build
         run: cargo build --release --locked --target ${{ env.TARGET }} -p herdr-core
       - name: Assemble and describe artifact
@@ -96,7 +96,7 @@ jobs:
           key: fork-x86_64-unknown-linux-gnu-release
           cache-workspace-crates: true
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/master' }}
+          save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' }}
       - name: Build
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p herdr-core
       - name: Assemble and describe artifact
