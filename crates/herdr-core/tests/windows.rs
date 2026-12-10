@@ -669,21 +669,20 @@ fn new_terminals_refresh_windows_settings_without_losing_runtime_variables() {
 fn registry_refresh_can_be_disabled_for_programs_and_implicit_starts() {
     fn probe(s: &Session) -> String {
         let cmd_exe = std::env::var("ComSpec").unwrap();
-        let file = s.root.join("program-env.txt");
-        let script = format!("set > \"{}\"", file.display());
-        let (code, output) = s.out(&["run", "--timeout", "20", &cmd_exe, "/d", "/c", &script]);
+        let (code, output) = s.out(&[
+            "run",
+            "--timeout",
+            "20",
+            &cmd_exe,
+            "/d",
+            "/c",
+            "echo PROFILE:%USERPROFILE%&echo TMP_VALUE:%TMP%&echo PATH_VALUE:%PATH%",
+        ]);
         assert_eq!(code, 0, "{output}");
-        let contents = std::fs::read_to_string(file).unwrap();
-        ["USERPROFILE", "TMP", "PATH"]
-            .iter()
-            .map(|name| {
-                contents
-                    .lines()
-                    .find_map(|line| {
-                        let (key, value) = line.split_once('=')?;
-                        key.eq_ignore_ascii_case(name).then_some(value)
-                    })
-                    .unwrap_or_else(|| panic!("missing {name}: {contents}"))
+        output
+            .lines()
+            .filter(|line| {
+                line.starts_with("PROFILE:") || line.starts_with("TMP_VALUE:") || line.starts_with("PATH_VALUE:")
             })
             .collect::<Vec<_>>()
             .join("\n")
@@ -718,7 +717,10 @@ fn registry_refresh_can_be_disabled_for_programs_and_implicit_starts() {
         assert!(out.status.success(), "{out:?}");
         let actual = probe(&s);
         if matches!(setting, Some("1" | "yes")) {
-            assert_eq!(actual, format!("{}\n{}\n{}", profile.display(), tmp.display(), path.display()));
+            assert_eq!(
+                actual,
+                format!("PROFILE:{}\nTMP_VALUE:{}\nPATH_VALUE:{}", profile.display(), tmp.display(), path.display())
+            );
         } else {
             assert_eq!(actual, registry, "setting {setting:?}");
         }
@@ -737,7 +739,7 @@ fn registry_refresh_can_be_disabled_for_programs_and_implicit_starts() {
         .unwrap();
     assert!(out.status.success(), "{out:?}");
     let actual = probe(&implicit);
-    assert_eq!(actual.lines().next().unwrap(), profile.to_str().unwrap(), "{actual}");
+    assert_eq!(actual.lines().next().unwrap(), format!("PROFILE:{}", profile.display()), "{actual}");
 }
 
 #[test]
