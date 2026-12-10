@@ -666,6 +666,83 @@ fn new_terminals_refresh_windows_settings_without_losing_runtime_variables() {
 }
 
 #[test]
+fn registry_refresh_can_be_disabled_for_programs_and_implicit_starts() {
+    fn probe(s: &Session) -> String {
+        let cmd_exe = std::env::var("ComSpec").unwrap();
+        let (code, output) = s.out(&[
+            "run",
+            "--timeout",
+            "20",
+            &cmd_exe,
+            "/d",
+            "/c",
+            "echo PROFILE:%USERPROFILE%&echo TMP_VALUE:%TMP%&echo PATH_VALUE:%PATH%",
+        ]);
+        assert_eq!(code, 0, "{output}");
+        output
+            .lines()
+            .filter(|line| {
+                line.starts_with("PROFILE:") || line.starts_with("TMP_VALUE:") || line.starts_with("PATH_VALUE:")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    let baseline = Session::new();
+    let out = cmd(&baseline.name, &baseline.root)
+        .env_remove("HC_NO_REGISTRY_ENV")
+        .args(["server", "start"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let registry = probe(&baseline);
+    assert_eq!(registry.lines().count(), 3, "{registry}");
+
+    for setting in [None, Some(""), Some("0"), Some("1"), Some("yes")] {
+        let s = Session::new();
+        let profile = s.root.join("profile");
+        let tmp = s.root.join("tmp");
+        let path = s.root.join("path");
+        for dir in [&profile, &tmp, &path] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut start = cmd(&s.name, &s.root);
+        start.env("USERPROFILE", &profile).env("TMP", &tmp).env("PATH", &path);
+        if let Some(value) = setting {
+            start.env("HC_NO_REGISTRY_ENV", value);
+        } else {
+            start.env_remove("HC_NO_REGISTRY_ENV");
+        }
+        let out = start.args(["server", "start"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let actual = probe(&s);
+        if matches!(setting, Some("1" | "yes")) {
+            assert_eq!(
+                actual,
+                format!("PROFILE:{}\nTMP_VALUE:{}\nPATH_VALUE:{}", profile.display(), tmp.display(), path.display())
+            );
+        } else {
+            assert_eq!(actual, registry, "setting {setting:?}");
+        }
+    }
+
+    // Implicit starts rebuild their own environment. USERPROFILE is one of the
+    // launcher's inputs retained by that rebuild; the switch must survive too.
+    let implicit = Session::new();
+    let profile = implicit.root.join("implicit-profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let out = cmd(&implicit.name, &implicit.root)
+        .env("HC_NO_REGISTRY_ENV", "1")
+        .env("USERPROFILE", &profile)
+        .args(["ls"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let actual = probe(&implicit);
+    assert_eq!(actual.lines().next().unwrap(), format!("PROFILE:{}", profile.display()), "{actual}");
+}
+
+#[test]
 fn an_implicit_windows_start_uses_the_user_environment() {
     let s = Session::new();
     let out = cmd(&s.name, &s.root)
