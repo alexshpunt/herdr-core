@@ -498,6 +498,17 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   has no effect on Linux or macOS.
 - Never `hc server stop` or restart the user's core unless asked. It affects
   every terminal. Tests need their own `HC_SESSION` and scratch XDG paths.
+- State moved off its default location (`XDG_STATE_HOME`; on Windows also
+  `LOCALAPPDATA` or `USERPROFILE`) with no `HC_SESSION`/`HC_SOCKET` would share
+  the user's default endpoint. Implicit commands never start a core there: they
+  fail with `usage` (exit 2) naming `HC_SESSION`, even if `core.json` exists.
+  Without `core.json` they also refuse to connect. An explicit `hc server start`
+  and named sessions are unchanged. A core with another identity than the
+  state's `core.json` gets an `unavailable` error (exit 5), not silent use.
+  An explicit `HC_SOCKET` is exempt because it selects an endpoint directly.
+  If Windows cannot determine the account's default state location, it refuses
+  an implicit start and any connection without a saved identity rather than
+  assume the default endpoint is safe. Give scratch profiles their own `HC_SESSION`.
 - Errors are `{error: {kind, message, hint}}` on stderr. Exit codes include
   3 not_found, 7 needs_target, 9 blocked, 10 status_mismatch, 11 finished.
 - Codex must run with `--no-daemon` (including templates), or its commands

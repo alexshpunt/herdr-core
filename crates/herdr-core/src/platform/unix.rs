@@ -146,6 +146,12 @@ pub fn data_dirs() -> (PathBuf, PathBuf) {
     (home.join(".local/state"), home.join(".config"))
 }
 
+/// Whether this environment moves the core's state away from the default
+/// location (`XDG_STATE_HOME` set to somewhere else).
+pub fn state_moved_from_default() -> bool {
+    std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).is_some_and(|moved| Path::new(&moved) != data_dirs().0)
+}
+
 /// Where sockets go, and the prefix of their names: the user's runtime dir,
 /// else beside the state.
 /// The longest Unix socket path (macOS 103 bytes, Linux 107; one is the NUL).

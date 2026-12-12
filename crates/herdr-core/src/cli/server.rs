@@ -27,7 +27,7 @@ pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {
     }
     let environment: std::collections::BTreeMap<_, _> =
         crate::platform::utf8_vars().filter(|(k, _)| !k.starts_with('=')).collect();
-    let Some(stream) = client::connect_existing(paths) else {
+    let Some(stream) = client::connect_existing_checked(paths)? else {
         if fresh {
             crate::restart::prepare_start(paths, environment).map_err(|e| {
                 RpcError::new("unavailable", e.to_string(), "retry hc server restart --fresh once the core is running")
@@ -55,7 +55,7 @@ pub(super) fn restart(paths: &Paths, fresh: bool) -> Result<(), RpcError> {
 
 /// Stops the core and returns once it has exited (its connection closes).
 pub(super) fn stop(paths: &Paths) -> Result<Out, RpcError> {
-    let Some(stream) = client::connect_existing(paths) else {
+    let Some(stream) = client::connect_existing_checked(paths)? else {
         crate::restart::discard_if_stopped(paths);
         return Ok(Out { json: json!({"stopped": false}), human: "no core running".into() });
     };
