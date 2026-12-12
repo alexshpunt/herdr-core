@@ -15,8 +15,19 @@ function Hash($path) {
 # not variables injected into the installer by the current agent.
 function Invoke-ForkCoreUpdate($existing, $new) {
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = $existing
-    $start.Arguments = 'update --from "' + $new + '"'
+    if ($env:SSH_CONNECTION -or $env:SSH_CLIENT -or $env:SSH_TTY) {
+        try {
+            $ErrorActionPreference = 'Continue'
+            & $new __supports-interactive-update 2>$null
+            $supportsInteractiveUpdate = $LASTEXITCODE -eq 0
+        } finally { $ErrorActionPreference = 'Stop' }
+        if (-not $supportsInteractiveUpdate) { Fail 'this release cannot safely update a Windows core over SSH; update from the desktop instead' }
+        $start.FileName = $new
+        $start.Arguments = '__update-installed "' + $existing + '" "' + $new + '"'
+    } else {
+        $start.FileName = $existing
+        $start.Arguments = 'update --from "' + $new + '"'
+    }
     $start.UseShellExecute = $false
     $child = $start.EnvironmentVariables
     $child.Clear()
@@ -29,7 +40,7 @@ function Invoke-ForkCoreUpdate($existing, $new) {
     }
     $child['Path'] = [Environment]::ExpandEnvironmentVariables(([string]$machine['Path'] + ';' + [string]$user['Path']))
     # These describe the current Windows login or explicitly select an isolated core.
-    foreach ($key in @('SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN', 'COMPUTERNAME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'HC_SESSION', 'HC_SOCKET')) {
+    foreach ($key in @('SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN', 'COMPUTERNAME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR', 'HC_SESSION', 'HC_SOCKET', 'SSH_CONNECTION', 'SSH_CLIENT', 'SSH_TTY')) {
         $value = [Environment]::GetEnvironmentVariable($key, 'Process')
         if ($null -ne $value) { $child[$key] = $value }
     }

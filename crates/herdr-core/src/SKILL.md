@@ -453,19 +453,18 @@ cannot observe them.
   recovery. An explicit `hc server start` also takes the calling shell's
   environment when the core is stopped. Agents should let a normal command
   wake the core. An explicit start from a tool shell adopts that shell's exports.
-  On Windows, a plain restart of a stopped core uses the implicit-start check
-  for elevated SSH. Per-terminal API `env` overrides still apply, as do Linux
-  session and Windows registry refreshes. On macOS, a saved SSH agent socket that
-  no longer answers is replaced by the launcher's value. SIGTERM hands over
-  terminals and screens without saving an environment.
-  Preservation is best effort: a failed save never blocks a restart.
-  The private handoff expires after three
-  minutes and cannot cross a Linux/macOS boot. Windows checks age, not the boot:
-  a requested restart interrupted by a fast reboot can reuse it once. Session
-  paths (HOME, XDG, HC_SESSION, HC_SOCKET) and service bookkeeping stay with the
-  new launcher. On macOS, SSH versus launchd is still chosen by that launcher,
-  not by the saved environment. An update that starts the replacement
-  implicitly without a saved environment uses the platform defaults.
+  On Windows, restart of a stopped core uses the implicit elevated-SSH check.
+  SSH restart/update needs an unelevated desktop core and its interactive session;
+  refusal leaves it running but may have swapped the update binary. After a
+  dropped connection, check the core before retrying. Per-terminal API `env`
+  overrides and Linux session or Windows registry refreshes still apply. macOS
+  replaces a dead SSH agent socket with the launcher's. SIGTERM hands over
+  terminals and screens without saving the environment; failed saves never block
+  a restart. The handoff expires after three minutes and cannot cross a Linux/macOS
+  boot; Windows checks age, so a fast reboot can reuse it once. Session paths
+  (HOME, XDG, HC_SESSION, HC_SOCKET) and service bookkeeping stay with the launcher.
+  On macOS, SSH versus launchd follows the launcher, not the saved environment.
+  An update starting implicitly without a saved environment uses platform defaults.
 - On Unix, exit, `hc kill`, pane close and server stop do not sweep detached
   processes. They hang up the terminal and end its own program and foreground
   job; deliberately detached programs can survive (background server ports may

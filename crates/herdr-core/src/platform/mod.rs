@@ -29,6 +29,20 @@ pub(crate) use unix_resume::*;
 mod windows_resume;
 #[cfg(windows)]
 pub(crate) use windows_resume::*;
+#[cfg(windows)]
+mod windows_restart_waiter;
+#[cfg(windows)]
+pub(crate) use windows_restart_waiter::{restart_waiter_startup, start_restart_waiter};
+#[cfg(not(windows))]
+mod unsupported_restart_waiter;
+#[cfg(not(windows))]
+pub(crate) use unsupported_restart_waiter::{restart_waiter_startup, start_restart_waiter};
+
+pub(crate) const INTERACTIVE_UPDATE_SUPPORTED: bool = cfg!(windows);
+
+pub(crate) fn needs_restart_waiter() -> bool {
+    INTERACTIVE_UPDATE_SUPPORTED && SSH_LOGIN.iter().any(|key| std::env::var_os(key).is_some())
+}
 
 pub(crate) struct ResumeProcess {
     pub identity: crate::resume::Identity,

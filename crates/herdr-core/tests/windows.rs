@@ -13,6 +13,129 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_herdr-core");
 
+/// Requires a logged-in interactive desktop for Task Scheduler's interactive token.
+#[test]
+#[ignore = "requires an interactive Windows login"]
+fn ssh_job_restart_keeps_the_core_and_its_terminal_after_the_caller_exits() {
+    use std::io::Write;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::process::Stdio;
+    use windows_sys::Win32::System::JobObjects::*;
+
+    let s = Session::new();
+    let t = s.bg(&["powershell.exe", "-NoProfile", "-Command", "Write-Output before-restart; Start-Sleep 100"]);
+    struct TerminalCleanup<'a>(&'a Session, &'a str);
+    impl Drop for TerminalCleanup<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.out(&["kill", self.1]);
+        }
+    }
+    let _terminal_cleanup = TerminalCleanup(&s, &t);
+    s.shows(&t, "before-restart");
+    let before = s.json(&["server", "status"]);
+    let mut caller = Command::new("powershell.exe");
+    caller
+        .current_dir(&s.root)
+        .env("HC_SESSION", &s.name)
+        .env("XDG_STATE_HOME", s.root.join("state"))
+        .env("XDG_CONFIG_HOME", s.root.join("config"))
+        .env("HC_TEST_BIN", BIN)
+        .env("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 22")
+        .env_remove("HC_SOCKET")
+        .env_remove("HC_TERMINAL_ID")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "$null = [Console]::ReadLine(); & $env:HC_TEST_BIN --json server restart; exit $LASTEXITCODE",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = caller.spawn().unwrap();
+    let job = unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        assert!(!handle.is_null(), "{}", std::io::Error::last_os_error());
+        let job = OwnedHandle::from_raw_handle(handle);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        assert_ne!(
+            SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&raw const limits).cast(),
+                std::mem::size_of_val(&limits) as u32,
+            ),
+            0,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        assert_ne!(AssignProcessToJobObject(handle, child.as_raw_handle()), 0, "{}", std::io::Error::last_os_error());
+        job
+    };
+    child.stdin.take().unwrap().write_all(b"\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    drop(job);
+    assert!(out.status.success(), "{out:?}");
+    let after = s.json(&["server", "status"]);
+    assert_eq!(after["core"]["id"], before["core"]["id"]);
+    assert_ne!(after["pid"], before["pid"]);
+    assert_eq!(s.json(&["get", &t])["state"], "live");
+    assert!(s.read(&t).contains("before-restart"));
+}
+
+#[test]
+fn staged_updater_starts_the_installed_binary_for_running_and_stopped_cores() {
+    for running in [false, true] {
+        let s = Session::new();
+        let installed_dir = s.root.join("installed");
+        let staged_dir = s.root.join("staged");
+        std::fs::create_dir_all(&installed_dir).unwrap();
+        std::fs::create_dir_all(&staged_dir).unwrap();
+        let installed = installed_dir.join("herdr-core.exe");
+        let staged = staged_dir.join("herdr-core.exe");
+        std::fs::copy(BIN, &installed).unwrap();
+        std::fs::copy(BIN, &staged).unwrap();
+        let before = running.then(|| s.json(&["server", "start"]));
+        let out =
+            cmd_at(&staged, &s.name, &s.root).arg("__update-installed").arg(&installed).arg(&staged).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let status = s.json(&["server", "status"]);
+        if let Some(before) = before {
+            assert_eq!(status["core"]["id"], before["core"]["id"]);
+            assert_ne!(status["pid"], before["pid"]);
+        }
+        let pid = status["pid"].as_u64().unwrap();
+        let process = Command::new("powershell.exe")
+            .args(["-NoProfile", "-Command", &format!("(Get-Process -Id {pid}).Path")])
+            .output()
+            .unwrap();
+        assert!(process.status.success(), "{process:?}");
+        let image = PathBuf::from(String::from_utf8_lossy(&process.stdout).trim());
+        assert_eq!(image.canonicalize().unwrap(), installed.canonicalize().unwrap());
+    }
+}
+
+/// Requires a logged-in interactive desktop for Task Scheduler's interactive token.
+#[test]
+#[ignore = "requires an interactive Windows login"]
+fn refused_ssh_restart_does_not_restart_the_core_after_a_later_stop() {
+    let s = Session::new();
+    let before = s.json(&["server", "start"]);
+    let out = cmd(&s.name, &s.root)
+        .env("SSH_CONNECTION", "127.0.0.1 1 127.0.0.1 22")
+        .env_remove("PATH")
+        .args(["--json", "server", "restart", "--fresh"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let error: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(error["error"]["kind"], "invalid_params", "{out:?}");
+    assert_eq!(s.json(&["server", "status"])["pid"], before["pid"]);
+    assert_eq!(s.json(&["server", "stop"])["stopped"], true);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_ne!(s.out(&["server", "status"]).0, 0);
+}
+
 #[test]
 fn resume_helper_checks_the_account_profile_and_keeps_the_pane_environment() {
     let s = Session::new();
