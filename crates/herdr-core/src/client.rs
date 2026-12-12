@@ -142,6 +142,10 @@ fn saved_identity(paths: &Paths) -> Option<String> {
 /// A core that answers on this state's endpoint but has another identity than
 /// the one saved in this state folder is somebody else's.
 fn own_core(paths: &Paths, stream: Stream, explicit: bool) -> Result<Stream, RpcError> {
+    // An explicit socket selects the endpoint directly, independently of local state.
+    if std::env::var_os("HC_SOCKET").is_some_and(|socket| !socket.is_empty()) {
+        return Ok(stream);
+    }
     let Some(own) = saved_identity(paths) else {
         if !explicit {
             unnamed_endpoint(paths, false)?;
