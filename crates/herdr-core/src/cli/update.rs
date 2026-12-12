@@ -27,7 +27,7 @@ pub(super) fn older(a: &str, b: &str) -> bool {
 pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<Out, RpcError> {
     let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
     let mut out = Out { json: json!({"release": release, "now": this, "updated": false}), human };
-    if let Some(stream) = client::connect_existing(paths) {
+    if let Some(stream) = client::connect_existing_checked(paths)? {
         let status = client::call(&stream, "server.status", json!({}))?;
         if older(&format!("hc {}", status["version"].as_str().unwrap_or_default()), &this) {
             client::call(&stream, "server.restart", json!({}))?;
@@ -77,7 +77,7 @@ pub(super) fn update(paths: &Paths, from: &std::path::Path, force: bool) -> Resu
             _ => RpcError::internal(format!("cannot replace {shown}: {e}")),
         },
     )?;
-    let restarted = match client::connect_existing(paths) {
+    let restarted = match client::connect_existing_checked(paths)? {
         Some(stream) => {
             client::call(&stream, "server.restart", json!({}))?;
             wait_closed(&stream);

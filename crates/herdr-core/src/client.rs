@@ -73,6 +73,11 @@ pub fn connect_existing(paths: &Paths) -> Option<Stream> {
     platform::connect(&paths.socket).ok()
 }
 
+/// Connect without starting, rejecting a core belonging to another state folder.
+pub fn connect_existing_checked(paths: &Paths) -> Result<Option<Stream>, RpcError> {
+    connect_existing(paths).map(|stream| own_core(paths, stream)).transpose()
+}
+
 /// Connects to this session's core, starting it if nobody is listening.
 pub fn connect_or_start(paths: &Paths) -> Result<Stream, RpcError> {
     connect_starting(paths, false)
@@ -84,7 +89,7 @@ pub fn connect_or_start_explicit(paths: &Paths) -> Result<Stream, RpcError> {
 
 fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
     if !explicit {
-        unnamed_endpoint(paths)?;
+        unnamed_endpoint(paths, true)?;
     }
     match platform::connect(&paths.socket) {
         Ok(stream) => return own_core(paths, stream),
@@ -93,6 +98,9 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
                 return Err(error);
             }
         }
+    }
+    if !explicit {
+        unnamed_endpoint(paths, false)?;
     }
     if let Some(err) = listening_elsewhere(paths) {
         return Err(err);
@@ -105,11 +113,10 @@ fn named(var: &str) -> bool {
     std::env::var_os(var).is_some_and(|v| !v.to_string_lossy().trim().is_empty())
 }
 
-/// State moved away from its default location, but no session or socket named,
-/// and no core ever ran on that state: the endpoint is the user's default one,
-/// and whatever listens (or would start) there is not this environment's core.
-fn unnamed_endpoint(paths: &Paths) -> Result<(), RpcError> {
-    if named("HC_SESSION") || named("HC_SOCKET") || paths.state.join("core.json").exists() {
+/// Do not use the default endpoint with moved state before it has an identity,
+/// or start there implicitly even when an identity already exists.
+fn unnamed_endpoint(paths: &Paths, connecting: bool) -> Result<(), RpcError> {
+    if named("HC_SESSION") || named("HC_SOCKET") || (connecting && paths.state.join("core.json").exists()) {
         return Ok(());
     }
     if !platform::state_moved_from_default() {
@@ -118,7 +125,7 @@ fn unnamed_endpoint(paths: &Paths) -> Result<(), RpcError> {
     Err(RpcError::new(
         "usage",
         format!(
-            "this environment moves hc's state to {}, but names no session: it would use the core on the default endpoint {}, which keeps its state elsewhere",
+            "this environment moves hc's state to {}, but names no session: the default endpoint {} may belong to a different core",
             paths.state.display(),
             paths.socket.display()
         ),
@@ -174,7 +181,7 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
     let mut starting = false;
     loop {
         if let Ok(stream) = platform::connect(&paths.socket) {
-            return Ok(stream);
+            return own_core(paths, stream);
         }
         if !starting {
             starting = platform::try_lock(&start_lock);
@@ -195,12 +202,13 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
     drop(lock);
     spawn_with_environment(paths, &["serve"], "core.log", explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-    wait_for_socket(&paths.socket, "core").map_err(unavailable)
+    own_core(paths, wait_for_socket(&paths.socket, "core").map_err(unavailable)?)
 }
 
 pub fn require_existing(paths: &Paths) -> Result<Stream, RpcError> {
-    platform::connect(&paths.socket)
-        .map_err(|e| platform::connect_error(&e, true).unwrap_or_else(|| unavailable(e.to_string())))
+    let stream = platform::connect(&paths.socket)
+        .map_err(|e| platform::connect_error(&e, true).unwrap_or_else(|| unavailable(e.to_string())))?;
+    own_core(paths, stream)
 }
 
 /// This session's core runs, but on a socket this env doesn't point at.

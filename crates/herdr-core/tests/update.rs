@@ -27,13 +27,21 @@ fn an_up_to_date_binary_restarts_only_an_older_running_core() {
     {
         let listener = UnixListener::bind(s.socket()).unwrap();
         let socket = s.socket();
+        let identity = s.root.join("state/herdr-core/test/core.json");
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
+            let mut req: Value = serde_json::from_str(&line).unwrap();
+            if req["method"] == "hello" {
+                let saved: Value = serde_json::from_slice(&std::fs::read(identity).unwrap()).unwrap();
+                writeln!(stream, "{}", json!({"id": 1, "result": {"core": {"id": saved["id"]}}})).unwrap();
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                req = serde_json::from_str(&line).unwrap();
+            }
             assert_eq!(req["method"], "server.status");
             writeln!(stream, "{}", json!({"id": 1, "result": {"version": running}})).unwrap();
             line.clear();

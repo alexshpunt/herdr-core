@@ -118,6 +118,21 @@ fn moved_state_without_a_session_starts_no_core_on_the_default_endpoint() {
 }
 
 #[test]
+fn moved_state_with_a_saved_identity_does_not_start_on_the_default_endpoint() {
+    let s = Scratch::new();
+    let state = s.state_dir("moved", "default");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("core.json"), r#"{"id":"feedfacefeedface","name":"elsewhere"}"#).unwrap();
+
+    let out = s.hc("moved", None, &["--json", "ls"]);
+    let free = s.default_endpoint_is_free();
+    let err = error(&out);
+    assert_eq!((out.status.code(), err["kind"].as_str()), (Some(2), Some("usage")), "{err}");
+    assert!(err["hint"].as_str().unwrap().contains("HC_SESSION"), "{err}");
+    assert!(free, "a core listens on the default endpoint");
+}
+
+#[test]
 fn moved_state_with_a_session_starts_its_core_as_before() {
     let s = Scratch::new();
     let out = s.hc("moved", Some("named"), &["--json", "ls"]);
@@ -128,7 +143,7 @@ fn moved_state_with_a_session_starts_its_core_as_before() {
 #[test]
 fn an_explicit_server_start_with_moved_state_is_unchanged() {
     let s = Scratch::new();
-    let out = s.hc("moved", Some("named"), &["--json", "server", "start"]);
+    let out = s.hc("moved", None, &["--json", "server", "start"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
 
@@ -148,6 +163,12 @@ fn a_client_whose_state_belongs_to_another_core_is_told_which_core_answers() {
     assert_eq!((out.status.code(), err["kind"].as_str()), (Some(5), Some("unavailable")), "{err}");
     assert!(message.contains("different core") && message.contains("feedface"), "{err}");
     assert!(err["hint"].as_str().unwrap().contains("HC_SESSION"), "{err}");
+
+    // Commands requiring an existing core must not bypass the identity check either.
+    let stop = s.hc("state-b", Some("shared"), &["--json", "server", "stop"]);
+    let stop_err = error(&stop);
+    assert_eq!(stop_err["kind"], "unavailable", "{stop_err}");
+    assert!(stop_err["message"].as_str().unwrap().contains("different core"), "{stop_err}");
 
     // The state the core runs on still reaches it.
     let ok = s.hc("state-a", Some("shared"), &["--json", "ls"]);
