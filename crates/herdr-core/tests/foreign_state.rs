@@ -166,6 +166,28 @@ fn an_explicit_server_start_with_moved_state_is_unchanged() {
 }
 
 #[test]
+fn explicit_socket_reaches_its_core_despite_a_stale_client_identity() {
+    let s = Scratch::new();
+    let started = s.hc("state-a", Some("shared"), &["--json", "server", "start"]);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let other = s.state_dir("state-b", "shared");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("core.json"), r#"{"id":"feedfacefeedface","name":"elsewhere"}"#).unwrap();
+
+    #[cfg(unix)]
+    let socket = s.root.join("run/herdr-core/shared.sock");
+    #[cfg(windows)]
+    let socket = PathBuf::from(format!(r"\\.\pipe\herdr-core-{}-shared.sock", s.user));
+    let out = s.command("state-b", Some("shared"), &["--json", "ls"]).env("HC_SOCKET", &socket).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _: Value = serde_json::from_slice(&out.stdout).unwrap();
+    // Commands that require an existing core use a separate connection path.
+    let stop =
+        s.command("state-b", Some("shared"), &["--json", "server", "stop"]).env("HC_SOCKET", &socket).output().unwrap();
+    assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+}
+
+#[test]
 fn a_client_whose_state_belongs_to_another_core_is_told_which_core_answers() {
     let s = Scratch::new();
     let started = s.hc("state-a", Some("shared"), &["--json", "server", "start"]);

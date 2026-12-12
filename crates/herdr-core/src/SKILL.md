@@ -503,9 +503,10 @@ or terminal ends, or its holder restarts. An older holder cannot observe them.
   the user's default endpoint. Implicit commands never start a core there: they
   fail with `usage` (exit 2) naming `HC_SESSION`, even if `core.json` exists.
   Without `core.json` they also refuse to connect. An explicit `hc server start`
-  and named sessions are unchanged. A core with another identity than the
-  state's `core.json` gets an `unavailable` error (exit 5), not silent use.
-  An explicit `HC_SOCKET` is exempt because it selects an endpoint directly.
+  and named sessions are unchanged. On the state's own endpoint, a core with
+  another identity than the state's `core.json` gets an `unavailable` error
+  (exit 5), not silent use. An explicit `HC_SOCKET` selects an endpoint directly
+  and is exempt from the identity check.
   If Windows cannot determine the account's default state location, it refuses
   an implicit start and any connection without a saved identity rather than
   assume the default endpoint is safe. Give scratch profiles their own `HC_SESSION`.
