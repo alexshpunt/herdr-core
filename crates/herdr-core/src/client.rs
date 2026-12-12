@@ -125,11 +125,11 @@ fn unnamed_endpoint(paths: &Paths, connecting: bool) -> Result<(), RpcError> {
     Err(RpcError::new(
         "usage",
         format!(
-            "this environment moves hc's state to {}, but names no session: the default endpoint {} may belong to a different core",
+            "this environment may move hc's state to {}, but names no session: the default endpoint {} may belong to a different core",
             paths.state.display(),
             paths.socket.display()
         ),
-        "set HC_SESSION to a name of your own so this environment gets a core of its own",
+        "set HC_SESSION to a name of your own, or use hc server start to start explicitly",
     ))
 }
 

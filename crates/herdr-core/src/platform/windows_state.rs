@@ -40,7 +40,12 @@ pub fn state_moved_from_default() -> bool {
     let chosen = std::env::var_os("XDG_STATE_HOME")
         .filter(|v| !v.is_empty())
         .map_or_else(|| super::data_dirs().0, PathBuf::from);
-    account_state_home().is_some_and(|default| !same_folder(&chosen, &default))
+    state_is_moved(&chosen, account_state_home().as_deref())
+}
+
+fn state_is_moved(chosen: &Path, default: Option<&Path>) -> bool {
+    // A failed profile lookup cannot prove that the default endpoint is safe.
+    default.is_none_or(|default| !same_folder(chosen, default))
 }
 
 /// The same folder however it is spelled: case, slashes, 8.3 short names.
@@ -60,6 +65,11 @@ mod tests {
     fn a_folder_is_the_same_however_it_is_spelled() {
         assert!(same_folder(Path::new(r"C:\Users\A\AppData\Local"), Path::new("c:/users/a/appdata/local/")));
         assert!(!same_folder(Path::new(r"C:\Users\A\AppData\Local"), Path::new(r"C:\Users\B\AppData\Local")));
+    }
+
+    #[test]
+    fn an_unknown_account_profile_does_not_allow_implicit_default_use() {
+        assert!(state_is_moved(Path::new(r"C:\scratch"), None));
     }
 
     #[test]
