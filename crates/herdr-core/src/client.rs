@@ -75,7 +75,7 @@ pub fn connect_existing(paths: &Paths) -> Option<Stream> {
 
 /// Connect without starting, rejecting a core belonging to another state folder.
 pub fn connect_existing_checked(paths: &Paths) -> Result<Option<Stream>, RpcError> {
-    connect_existing(paths).map(|stream| own_core(paths, stream)).transpose()
+    connect_existing(paths).map(|stream| own_core(paths, stream, false)).transpose()
 }
 
 /// Connects to this session's core, starting it if nobody is listening.
@@ -92,7 +92,7 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
         unnamed_endpoint(paths, true)?;
     }
     match platform::connect(&paths.socket) {
-        Ok(stream) => return own_core(paths, stream),
+        Ok(stream) => return own_core(paths, stream, explicit),
         Err(e) => {
             if let Some(error) = platform::connect_error(&e, false) {
                 return Err(error);
@@ -116,7 +116,7 @@ fn named(var: &str) -> bool {
 /// Do not use the default endpoint with moved state before it has an identity,
 /// or start there implicitly even when an identity already exists.
 fn unnamed_endpoint(paths: &Paths, connecting: bool) -> Result<(), RpcError> {
-    if named("HC_SESSION") || named("HC_SOCKET") || (connecting && paths.state.join("core.json").exists()) {
+    if named("HC_SESSION") || named("HC_SOCKET") || (connecting && saved_identity(paths).is_some()) {
         return Ok(());
     }
     if !platform::state_moved_from_default() {
@@ -133,16 +133,22 @@ fn unnamed_endpoint(paths: &Paths, connecting: bool) -> Result<(), RpcError> {
     ))
 }
 
+fn saved_identity(paths: &Paths) -> Option<String> {
+    let bytes = std::fs::read(paths.state.join("core.json")).ok()?;
+    let saved: Value = serde_json::from_slice(&bytes).ok()?;
+    saved["id"].as_str().filter(|id| !id.trim().is_empty()).map(String::from)
+}
+
 /// A core that answers on this state's endpoint but has another identity than
 /// the one saved in this state folder is somebody else's.
-fn own_core(paths: &Paths, stream: Stream) -> Result<Stream, RpcError> {
-    let own = std::fs::read(paths.state.join("core.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|saved| saved["id"].as_str().map(String::from));
-    let Some(own) = own else { return Ok(stream) };
-    // A core that can't answer is the caller's error to meet.
-    let Ok(hello) = call(&stream, "hello", json!({})) else { return Ok(stream) };
+fn own_core(paths: &Paths, stream: Stream, explicit: bool) -> Result<Stream, RpcError> {
+    let Some(own) = saved_identity(paths) else {
+        if !explicit {
+            unnamed_endpoint(paths, false)?;
+        }
+        return Ok(stream);
+    };
+    let hello = call(&stream, "hello", json!({}))?;
     let theirs = hello["core"]["id"].as_str().unwrap_or_default();
     if theirs == own {
         return Ok(stream);
@@ -181,7 +187,7 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
     let mut starting = false;
     loop {
         if let Ok(stream) = platform::connect(&paths.socket) {
-            return own_core(paths, stream);
+            return own_core(paths, stream, explicit);
         }
         if !starting {
             starting = platform::try_lock(&start_lock);
@@ -202,13 +208,13 @@ pub(crate) fn spawn_core(paths: &Paths, explicit: bool) -> Result<Stream, RpcErr
     drop(lock);
     spawn_with_environment(paths, &["serve"], "core.log", explicit)
         .map_err(|e| unavailable(format!("cannot start core: {e}")))?;
-    own_core(paths, wait_for_socket(&paths.socket, "core").map_err(unavailable)?)
+    own_core(paths, wait_for_socket(&paths.socket, "core").map_err(unavailable)?, explicit)
 }
 
 pub fn require_existing(paths: &Paths) -> Result<Stream, RpcError> {
     let stream = platform::connect(&paths.socket)
         .map_err(|e| platform::connect_error(&e, true).unwrap_or_else(|| unavailable(e.to_string())))?;
-    own_core(paths, stream)
+    own_core(paths, stream, false)
 }
 
 /// This session's core runs, but on a socket this env doesn't point at.

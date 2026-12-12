@@ -133,6 +133,24 @@ fn moved_state_with_a_saved_identity_does_not_start_on_the_default_endpoint() {
 }
 
 #[test]
+fn moved_state_with_an_invalid_identity_cannot_reach_the_default_core() {
+    let s = Scratch::new();
+    let started = s.hc("state-a", None, &["--json", "server", "start"]);
+    assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
+    let other = s.state_dir("state-b", "default");
+    std::fs::create_dir_all(&other).unwrap();
+    for invalid in ["{", "{}", r#"{"id":""}"#, r#"{"id":"  "}"#] {
+        std::fs::write(other.join("core.json"), invalid).unwrap();
+        for args in [&["--json", "ls"][..], &["--json", "server", "stop"][..]] {
+            let out = s.hc("state-b", None, args);
+            assert!(!out.status.success(), "invalid identity {invalid} reached another core with {args:?}");
+        }
+    }
+    let own = s.hc("state-a", None, &["--json", "ls"]);
+    assert!(own.status.success(), "{}", String::from_utf8_lossy(&own.stderr));
+}
+
+#[test]
 fn moved_state_with_a_session_starts_its_core_as_before() {
     let s = Scratch::new();
     let out = s.hc("moved", Some("named"), &["--json", "ls"]);
