@@ -83,8 +83,11 @@ pub fn connect_or_start_explicit(paths: &Paths) -> Result<Stream, RpcError> {
 }
 
 fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
+    if !explicit {
+        unnamed_endpoint(paths)?;
+    }
     match platform::connect(&paths.socket) {
-        Ok(stream) => return Ok(stream),
+        Ok(stream) => return own_core(paths, stream),
         Err(e) => {
             if let Some(error) = platform::connect_error(&e, false) {
                 return Err(error);
@@ -96,6 +99,60 @@ fn connect_starting(paths: &Paths, explicit: bool) -> Result<Stream, RpcError> {
     }
     platform::may_autostart(explicit)?;
     spawn_core(paths, explicit)
+}
+
+fn named(var: &str) -> bool {
+    std::env::var_os(var).is_some_and(|v| !v.to_string_lossy().trim().is_empty())
+}
+
+/// State moved away from its default location, but no session or socket named,
+/// and no core ever ran on that state: the endpoint is the user's default one,
+/// and whatever listens (or would start) there is not this environment's core.
+fn unnamed_endpoint(paths: &Paths) -> Result<(), RpcError> {
+    if named("HC_SESSION") || named("HC_SOCKET") || paths.state.join("core.json").exists() {
+        return Ok(());
+    }
+    if !platform::state_moved_from_default() {
+        return Ok(());
+    }
+    Err(RpcError::new(
+        "usage",
+        format!(
+            "this environment moves hc's state to {}, but names no session: it would use the core on the default endpoint {}, which keeps its state elsewhere",
+            paths.state.display(),
+            paths.socket.display()
+        ),
+        "set HC_SESSION to a name of your own so this environment gets a core of its own",
+    ))
+}
+
+/// A core that answers on this state's endpoint but has another identity than
+/// the one saved in this state folder is somebody else's.
+fn own_core(paths: &Paths, stream: Stream) -> Result<Stream, RpcError> {
+    let own = std::fs::read(paths.state.join("core.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|saved| saved["id"].as_str().map(String::from));
+    let Some(own) = own else { return Ok(stream) };
+    // A core that can't answer is the caller's error to meet.
+    let Ok(hello) = call(&stream, "hello", json!({})) else { return Ok(stream) };
+    let theirs = hello["core"]["id"].as_str().unwrap_or_default();
+    if theirs == own {
+        return Ok(stream);
+    }
+    let short = |id: &str| id.get(..8).unwrap_or(id).to_string();
+    Err(RpcError::new(
+        "unavailable",
+        format!(
+            "a different core answers at {}: {} ({}), but the state in {} belongs to core {}",
+            paths.socket.display(),
+            hello["core"]["name"].as_str().unwrap_or("?"),
+            short(theirs),
+            paths.state.display(),
+            short(&own)
+        ),
+        "this environment's session, socket or state folder differs from the one that core runs on: set HC_SESSION to a name of your own, or use the core's environment",
+    ))
 }
 
 /// Serialize client and holder starts so login hooks run once per core.

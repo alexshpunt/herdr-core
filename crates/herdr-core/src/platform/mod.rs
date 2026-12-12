@@ -390,6 +390,10 @@ mod windows_env;
 mod windows_foreground;
 #[cfg(windows)]
 mod windows_session;
+#[cfg(windows)]
+mod windows_state;
+#[cfg(windows)]
+pub use windows_state::state_moved_from_default;
 
 /// Whether the host is shutting down (Windows also includes logout).
 pub fn host_shutdown_in_progress() -> bool {
