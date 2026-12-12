@@ -9,6 +9,12 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 static EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+// A staged Windows updater must start the installed replacement, not itself.
+static UPDATE_EXE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn set_update_exe(path: &std::path::Path) -> Result<(), RpcError> {
+    UPDATE_EXE.set(path.to_path_buf()).map_err(|_| RpcError::internal("the update executable was already set"))
+}
 
 /// Remembers our binary's path at startup. After an update swaps the file,
 /// asking the OS again would name the deleted old binary.
@@ -293,7 +299,7 @@ pub fn spawn_detached(paths: &Paths, args: &[&str], log: &str) -> std::io::Resul
 fn spawn_with_environment(paths: &Paths, args: &[&str], log: &str, explicit: bool) -> std::io::Result<()> {
     paths.create_dirs()?;
     let log = paths.state.join(log);
-    let exe = EXE.get().cloned().map_or_else(std::env::current_exe, Ok)?;
+    let exe = UPDATE_EXE.get().or_else(|| EXE.get()).cloned().map_or_else(std::env::current_exe, Ok)?;
     let core = args.first() == Some(&"serve");
     let exe = if core { platform::core_executable(&exe) } else { exe };
     let mut cmd = Command::new(exe);

@@ -71,8 +71,20 @@ try {
     New-Item -ItemType Directory -Force $dir | Out-Null
     $exe = Join-Path $dir "herdr-core.exe"
     if (Test-Path $exe) {
-        # Swapped the planned way, so its terminals keep running.
-        & $exe update --from $new | Out-Null
+        # The new updater can hand the old installed hc to the interactive
+        # session before asking its core to restart, even on the first upgrade.
+        try {
+            $ErrorActionPreference = "Continue"
+            & $new __supports-interactive-update 2>$null
+            $supportsInteractiveUpdate = $LASTEXITCODE -eq 0
+        } finally { $ErrorActionPreference = "Stop" }
+        if ($supportsInteractiveUpdate) {
+            & $new __update-installed $exe $new | Out-Null
+        } elseif ($env:SSH_CONNECTION -or $env:SSH_CLIENT -or $env:SSH_TTY) {
+            Fail "this release cannot safely update a running Windows core over SSH; update from the desktop instead"
+        } else {
+            & $exe update --from $new | Out-Null
+        }
         if ($LASTEXITCODE) { Fail "updating $exe failed (see above)" }
         Write-Host "hc updated to $version."
     } else {

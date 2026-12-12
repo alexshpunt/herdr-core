@@ -146,12 +146,24 @@ pub fn command_names() -> Vec<String> {
 }
 
 pub fn main() -> i32 {
+    if let Some(code) = crate::platform::restart_waiter_startup() {
+        return code;
+    }
     if let Some(code) = crate::platform::dump_login_environment() {
         return code;
     }
     let daemon = crate::platform::daemon_startup();
     client::remember_exe();
     let args: Vec<_> = if daemon { vec!["serve".into()] } else { std::env::args_os().skip(1).collect() };
+    if crate::platform::INTERACTIVE_UPDATE_SUPPORTED && args.len() == 1 && args[0] == "__supports-interactive-update" {
+        return 0;
+    }
+    if crate::platform::INTERACTIVE_UPDATE_SUPPORTED && args.len() == 3 && args[0] == "__update-installed" {
+        return match update_installed(&args[1], &args[2]) {
+            Ok(code) => code,
+            Err(error) => fail(&error, true),
+        };
+    }
     match args.iter().map(|a| a.to_str()).collect::<Vec<_>>().as_slice() {
         [Some("--help" | "-h" | "help")] => {
             print!("{HELP}");
