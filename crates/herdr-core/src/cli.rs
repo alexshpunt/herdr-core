@@ -688,12 +688,11 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     "update the apps that use hc first, then hc update --force",
                 ));
             }
-            if (version.is_none() || m.hold)
-                && !force
-                && !older(&this, &format!("hc {}", m.version))
-                && !(m.hold && older(&format!("hc {}", m.version), &this))
-                && !crate::platform::needs_bundle_update()
-            {
+            let refresh = force
+                || older(&this, &format!("hc {}", m.version))
+                || (m.hold && older(&format!("hc {}", m.version), &this))
+                || crate::platform::needs_bundle_update();
+            if (version.is_none() || m.hold) && !refresh {
                 let human = format!("{this} is up to date (latest release: {})", m.version);
                 up_to_date(&paths, &m.version, human, m.hold)?
             } else {
