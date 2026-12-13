@@ -36,12 +36,13 @@ pub(super) fn older(a: &str, b: &str) -> bool {
 
 /// The installed binary can be current while a core started before it was
 /// replaced is still running. Do not start a core just to check its version.
-pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<Out, RpcError> {
+pub(super) fn up_to_date(paths: &Paths, release: &str, human: String, hold: bool) -> Result<Out, RpcError> {
     let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
     let mut out = Out { json: json!({"release": release, "now": this, "updated": false}), human };
     if let Some(stream) = client::connect_existing_checked(paths)? {
         let status = client::call(&stream, "server.status", json!({}))?;
-        if older(&format!("hc {}", status["version"].as_str().unwrap_or_default()), &this) {
+        let running = format!("hc {}", status["version"].as_str().unwrap_or_default());
+        if older(&running, &this) || (hold && older(&this, &running)) {
             let exe = std::env::current_exe().map_err(|error| RpcError::internal(error.to_string()))?;
             let status = match restart_existing(paths, &stream, json!({}), &exe)? {
                 Some(status) => status,
@@ -49,7 +50,7 @@ pub(super) fn up_to_date(paths: &Paths, release: &str, human: String) -> Result<
             };
             out.json["restarted"] = true.into();
             out.json["pid"] = status["pid"].clone();
-            out.human.push_str(&format!("; older core restarted (pid {}), terminals kept", status["pid"]));
+            out.human.push_str(&format!("; core restarted (pid {}), terminals kept", status["pid"]));
         }
     }
     Ok(out)

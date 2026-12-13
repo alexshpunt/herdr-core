@@ -12,6 +12,8 @@ use std::process::Command;
 pub struct Manifest {
     pub version: String,
     pub generation: u32,
+    #[serde(default)]
+    pub hold: bool,
     pub targets: BTreeMap<String, Target>,
 }
 
@@ -119,9 +121,21 @@ pub fn manifest(version: Option<&str>, scratch: &Path) -> Result<Manifest, RpcEr
     let file = scratch.join("manifest.json");
     curl(&url, &file)?;
     let bytes = std::fs::read(&file).map_err(|e| unavailable(e.to_string()))?;
-    let manifest =
+    let mut manifest: Manifest =
         serde_json::from_slice(&bytes).map_err(|e| unavailable(format!("{url} is not a release list: {e}")))?;
     validate_manifest(&manifest, version, mirror.is_none())?;
+    // Only a local latest feed may direct an intentional rollback.
+    manifest.hold &= version.is_none() && mirror.as_deref().is_some_and(|base| base.starts_with("file:///"));
+    if let Some(base) = mirror.as_deref() {
+        for target in manifest.targets.values_mut() {
+            if !target.url.contains("://") {
+                if target.url.split('/').any(|part| part.is_empty() || part == "." || part == "..") {
+                    return Err(unavailable("invalid relative artifact URL".into()));
+                }
+                target.url = format!("{}/{}", base.trim_end_matches('/'), target.url);
+            }
+        }
+    }
     Ok(manifest)
 }
 

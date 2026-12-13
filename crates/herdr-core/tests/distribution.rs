@@ -632,6 +632,111 @@ fn hc_update_downloads_checks_and_swaps() {
 }
 
 #[test]
+fn local_feed_resolves_relative_artifacts_and_holds_reject_a_wrong_binary() {
+    let mut s = Session::new();
+    let r = Releases::new(&s, "0.0.1", &[&here()]);
+    let latest = r.root.join("core/latest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&latest).unwrap()).unwrap();
+    manifest["hold"] = true.into();
+    manifest["targets"][here()]["url"] = format!("core/0.0.1/herdr-core-{}.tar.gz", here()).into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let dir = s.root.join("bin");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(BIN, dir.join("herdr-core")).unwrap();
+    s.bin = dir.join("herdr-core");
+    s.env.push(("HERDR_RELEASES_URL".into(), format!("file://{}", r.root.display())));
+
+    // Without a hold, an older latest version is ignored.
+    manifest["hold"] = false.into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert_eq!(s.json(&["update"])["updated"], false);
+    // An app's minimum request must neither bypass a hold nor restart a newer core.
+    manifest["hold"] = true.into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let core_pid = s.json(&["server", "status"])["pid"].clone();
+    let (_, err) = s.err(&["--json", "update", "--version", THIS]);
+    assert_eq!(err["error"]["kind"], "refused", "{err}");
+    assert_eq!(s.json(&["server", "status"])["pid"], core_pid);
+    // With a hold, hc fetches the relative URL, but refuses the binary whose
+    // actual version is not the held version, even though its hash matches.
+    manifest["hold"] = true.into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let (_, err) = s.err(&["--json", "update"]);
+    assert_eq!(err["error"]["kind"], "refused", "{err}");
+}
+
+/// Run with a separately built older executable supplied in HC_TEST_OLDER_BIN.
+#[test]
+#[ignore = "requires two independently built Core versions"]
+fn local_hold_downgrades_a_real_core_without_losing_the_terminal() {
+    let older = PathBuf::from(std::env::var_os("HC_TEST_OLDER_BIN").expect("set HC_TEST_OLDER_BIN"));
+    let output = Command::new(&older).arg("--version").output().unwrap();
+    assert!(output.status.success());
+    let older_version = String::from_utf8(output.stdout).unwrap();
+    let older_version = older_version.trim().strip_prefix("hc ").unwrap();
+    assert_ne!(older_version, THIS);
+
+    let mut s = Session::new();
+    let r = Releases::new(&s, older_version, &[&here()]);
+    let staging = s.root.join("older");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::copy(&older, staging.join("herdr-core")).unwrap();
+    let tar = r.root.join(format!("core/{older_version}/herdr-core-{}.tar.gz", here()));
+    assert!(
+        Command::new("tar")
+            .args(["-czf"])
+            .arg(&tar)
+            .arg("-C")
+            .arg(&staging)
+            .arg("herdr-core")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let hash = Command::new("sha256sum").arg(&tar).output().unwrap();
+    assert!(hash.status.success());
+    let hash = String::from_utf8(hash.stdout).unwrap();
+    let latest = r.root.join("core/latest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&latest).unwrap()).unwrap();
+    manifest["hold"] = false.into();
+    manifest["targets"][here()]["url"] = format!("core/{older_version}/herdr-core-{}.tar.gz", here()).into();
+    manifest["targets"][here()]["sha256"] = hash.split_whitespace().next().unwrap().into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let dir = s.root.join("bin");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::copy(BIN, dir.join("herdr-core")).unwrap();
+    s.bin = dir.join("herdr-core");
+    s.env.push(("HERDR_RELEASES_URL".into(), format!("file://{}", r.root.display())));
+    let terminal = run(&s, &["sh", "-c", "while read line; do echo got-$line; done"]);
+    let terminal_pid = get(&s, &terminal)["pid"].clone();
+    let core_pid = s.json(&["server", "status"])["pid"].clone();
+    assert_eq!(s.json(&["update", "--version", older_version])["updated"], false);
+    assert_eq!(s.json(&["server", "status"])["pid"], core_pid);
+    manifest["hold"] = true.into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let result = s.json(&["update", "--version", older_version]);
+    assert_eq!(result["now"], format!("hc {older_version}"));
+    let (_, err) = s.err(&["--json", "update", "--version", THIS]);
+    assert_eq!(err["error"]["kind"], "refused", "{err}");
+    assert_ne!(s.json(&["server", "status"])["pid"], core_pid);
+    assert_eq!(get(&s, &terminal)["pid"], terminal_pid);
+    s.json(&["send", &terminal, "alive"]);
+    wait_until("terminal survives a downgrade", || text(&s, &terminal).contains("got-alive"));
+}
+
+#[test]
+fn remote_hold_cannot_force_a_downgrade() {
+    let mut s = Session::new();
+    let r = Releases::new(&s, "0.0.1", &[&here()]);
+    let latest = r.root.join("core/latest.json");
+    let mut manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&latest).unwrap()).unwrap();
+    manifest["hold"] = true.into();
+    std::fs::write(&latest, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    s.env.push(("HERDR_RELEASES_URL".into(), r.url.clone()));
+    assert_eq!(s.json(&["update"])["updated"], false);
+}
+
+#[test]
 fn hc_update_to_a_version_takes_at_least_that_one() {
     let mut s = Session::new();
     let r = Releases::new(&s, NEWER, &[&here()]);
