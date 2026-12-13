@@ -640,19 +640,32 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
         Cmd::Update { from: None, version, force } => {
             let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
+            // A local hold is authoritative even when an app asks for a minimum
+            // version. Never restart a newer installed core behind that hold.
+            let scratch = crate::releases::Scratch::new()?;
+            let local = std::env::var("HERDR_RELEASES_URL").is_ok_and(|base| base.starts_with("file:///"));
+            let held = if version.is_some() && local {
+                let latest = crate::releases::manifest(None, &scratch.0)?;
+                latest.hold.then_some(latest)
+            } else {
+                None
+            };
             if let Some(v) = &version
+                && held.is_none()
                 && !force
                 && !older(&this, &format!("hc {v}"))
                 && !crate::platform::needs_bundle_update()
             {
                 let human = format!("{this} is already {v} or newer");
-                return Ok(Some(up_to_date(&paths, v, human)?));
+                return Ok(Some(up_to_date(&paths, v, human, false)?));
             }
             // Only when asked: hc never checks for updates on its own.
-            let scratch = crate::releases::Scratch::new()?;
             let requested =
                 version.as_deref().filter(|v| std::env::var_os("HERDR_RELEASES_URL").is_some() || v.contains("-fork."));
-            let m = crate::releases::manifest(requested, &scratch.0)?;
+            let m = match held {
+                Some(m) => m,
+                None => crate::releases::manifest(requested, &scratch.0)?,
+            };
             if let Some(minimum) = &version
                 && older(&format!("hc {}", m.version), &format!("hc {minimum}"))
             {
@@ -675,13 +688,14 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     "update the apps that use hc first, then hc update --force",
                 ));
             }
-            if version.is_none()
+            if (version.is_none() || m.hold)
                 && !force
                 && !older(&this, &format!("hc {}", m.version))
+                && !(m.hold && older(&format!("hc {}", m.version), &this))
                 && !crate::platform::needs_bundle_update()
             {
                 let human = format!("{this} is up to date (latest release: {})", m.version);
-                up_to_date(&paths, &m.version, human)?
+                up_to_date(&paths, &m.version, human, m.hold)?
             } else {
                 let file = crate::releases::download(
                     &m,
@@ -689,7 +703,13 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
                     &scratch.0,
                     crate::platform::prefer_release_bundle(),
                 )?;
-                let mut out = update(&paths, &file, force)?;
+                if m.hold
+                    && version_of(&crate::platform::update_source(&file)).as_deref()
+                        != Some(format!("hc {}", m.version).as_str())
+                {
+                    return Err(RpcError::new("refused", "downloaded core does not match the release version", ""));
+                }
+                let mut out = update(&paths, &file, force || m.hold)?;
                 out.json["release"] = m.version.into();
                 out
             }

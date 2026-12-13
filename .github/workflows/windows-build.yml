@@ -26,6 +26,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -39,6 +40,9 @@ jobs:
           cache-workspace-crates: true
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' }}
+      - name: Give this build its fork version
+        shell: bash
+        run: python scripts/fork_release.py version . "$(git rev-list --count HEAD)" 1
       - name: Build
         run: cargo build --release --locked --target ${{ env.TARGET }} -p herdr-core
       - name: Assemble and describe artifact
@@ -46,8 +50,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $bin = "target/$env:TARGET/release/herdr-core.exe"
-          & $bin --version
-          if ($LASTEXITCODE) { throw 'core does not run' }
+          $versionLine = & $bin --version
+          if ($LASTEXITCODE -or $versionLine -notmatch '^hc (\d+\.\d+\.\d+-fork\.\d+\.1)$') { throw 'core has an invalid build version' }
+          $version = $Matches[1]
+          $api = Get-Content -Raw crates/herdr-core/src/api.rs
+          if ($api -notmatch '(?m)^pub const GENERATION: u32 = (\d+);\r?$') { throw 'missing protocol generation' }
+          $generation = [int]$Matches[1]
           New-Item -ItemType Directory -Force stage/THIRD-PARTY-NOTICES | Out-Null
           Copy-Item $bin stage/
           Copy-Item LICENSE stage/
@@ -65,6 +73,8 @@ jobs:
             branch = $env:GITHUB_REF_NAME
             commit = $env:GITHUB_SHA
             run_id = $env:GITHUB_RUN_ID
+            version = $version
+            generation = $generation
             toolchain = "rust $env:RUST_TOOLCHAIN; zig $env:ZIG_VERSION; $env:TARGET"
             files = $files
           }
@@ -84,6 +94,7 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -97,6 +108,8 @@ jobs:
           cache-workspace-crates: true
           cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/master' || github.ref == 'refs/heads/develop' }}
+      - name: Give this build its fork version
+        run: python3 scripts/fork_release.py version . "$(git rev-list --count HEAD)" 1
       - name: Build
         run: cargo build --release --locked --target x86_64-unknown-linux-gnu -p herdr-core
       - name: Assemble and describe artifact
@@ -104,17 +117,25 @@ jobs:
         run: |
           set -euo pipefail
           bin=target/x86_64-unknown-linux-gnu/release/herdr-core
-          "$bin" --version
+          export CORE_VERSION_LINE=$("$bin" --version)
           mkdir -p stage/THIRD-PARTY-NOTICES
           cp "$bin" LICENSE stage/
           cp crates/herdr-core/THIRD-PARTY-NOTICES stage/THIRD-PARTY-NOTICES/herdr-core.txt
           python3 -c '
-          import hashlib, json, os, pathlib
+          import hashlib, json, os, pathlib, re
+          line = os.environ["CORE_VERSION_LINE"]
+          match = re.fullmatch(r"hc (\d+\.\d+\.\d+-fork\.\d+\.1)", line)
+          if not match:
+              raise ValueError("core has an invalid build version")
+          generation = re.search(r"(?m)^pub const GENERATION: u32 = (\d+);$", pathlib.Path("crates/herdr-core/src/api.rs").read_text())
+          if not generation:
+              raise ValueError("missing protocol generation")
           root = pathlib.Path("stage")
           files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                    for p in sorted(root.rglob("*")) if p.is_file()}
           manifest = {"repo": os.environ["GITHUB_REPOSITORY"], "branch": os.environ["GITHUB_REF_NAME"],
                       "commit": os.environ["GITHUB_SHA"], "run_id": os.environ["GITHUB_RUN_ID"],
+                      "version": match.group(1), "generation": int(generation.group(1)),
                       "toolchain": "rust {}; zig {}; x86_64-unknown-linux-gnu".format(os.environ["RUST_TOOLCHAIN"], os.environ["ZIG_VERSION"]),
                       "files": files}
           (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
