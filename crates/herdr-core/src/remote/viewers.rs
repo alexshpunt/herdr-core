@@ -27,6 +27,8 @@ pub(super) const STREAM_LOST: &str = r#"{"code":null,"signal":null,"stderr":"","
 pub(super) const RESIZE_LOST: &str = "resize notifications lost";
 pub(super) const LOSS_LOST: &str = "loss notifications lost";
 pub(super) const PAINT_END_LOST: &str = "paint end notifications lost";
+pub(super) const OBSERVER_INPUT_LOST: &str = "observer input support lost";
+pub(super) const INPUT_LOST: &str = "input notifications lost";
 
 /// Viewers left waiting by a dropped line to `m` get their terminal back.
 pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
@@ -53,6 +55,8 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
             }
             if (r.params["loss_notifications"] == true && !supports_loss(&line))
                 || (r.params["paint_end"] == true && !supports_paint_end(&line))
+                || (r.params["observer_input"] == true && !supports(&line, "observer_input"))
+                || (r.params["input_notifications"] == true && !supports(&line, "input_notifications"))
             {
                 st.relayed.remove(&key);
                 r.conn.with(|out| out.close(here, b""));
@@ -63,7 +67,7 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         let deadline = deadline_for(&core, "terminal.attach", &params);
         let sink = ((r.conn.clone(), here), r.params["resize_notifications"] == true);
         let reply = line.call_into(&m.name, "terminal.attach", params, Some(sink), deadline).await;
-        let lost_resize = matches!(&reply, Err(e) if e.message == RESIZE_LOST || e.message == LOSS_LOST || e.message == PAINT_END_LOST);
+        let lost_resize = matches!(&reply, Err(e) if e.message == RESIZE_LOST || e.message == LOSS_LOST || e.message == PAINT_END_LOST || e.message == OBSERVER_INPUT_LOST || e.message == INPUT_LOST);
         let mut st = core.lock();
         // Gone meanwhile (the viewer detached): nothing to resume.
         let Some(current) = st.relayed.get(&key).filter(|v| Arc::ptr_eq(&v.line, &r.line)) else {
@@ -165,6 +169,18 @@ pub(super) fn negotiate_paint_end(line: &Line, params: &mut Value) {
     }
 }
 
+fn supports(line: &Line, feature: &str) -> bool {
+    line.features.iter().any(|f| f == feature)
+}
+
+pub(super) fn negotiate_observer_options(line: &Line, params: &mut Value) {
+    for feature in ["observer_input", "input_notifications"] {
+        if params[feature] == true && !supports(line, feature) {
+            params[feature] = false.into();
+        }
+    }
+}
+
 pub(super) fn negotiate_resize(line: &Line, params: &mut Value) {
     if params["resize_notifications"] == true && !line.features.iter().any(|f| f == "resize_notifications") {
         params["resize_notifications"] = false.into();
@@ -178,6 +194,7 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
     negotiate_resize(&line, &mut params);
     negotiate_loss(&line, &mut params);
     negotiate_paint_end(&line, &mut params);
+    negotiate_observer_options(&line, &mut params);
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
@@ -198,6 +215,11 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
             let paint_end = params["paint_end"] == true && r["paint_end"] == true;
             r["paint_end"] = paint_end.into();
             params["paint_end"] = paint_end.into();
+            for feature in ["observer_input", "input_notifications"] {
+                let enabled = params[feature] == true && r[feature] == true;
+                r[feature] = enabled.into();
+                params[feature] = enabled.into();
+            }
             let automatic_input = automatic_input(&line, &r);
             r["automatic_input"] = automatic_input.into();
             let viewer = Relayed {

@@ -43,14 +43,18 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
     let quiet_ready = template.as_ref().is_some_and(|t| t.ready_when_quiet);
     let caller = p.caller.clone();
     let timeout = if p.wait { Some(wait_timeout(core, p.timeout)?) } else { None }; // checked before it starts
-    if p.wait {
+    if p.wait && !p.env_replace {
         // A pager in a real terminal waits for a person: a waited run would hang on it.
+        // An explicitly replaced environment must not acquire pager settings.
         for pager in ["PAGER", "GIT_PAGER", "GH_PAGER"] {
             p.env.insert(pager.into(), "cat".into());
         }
     }
+    let env_replace = p.env_replace.then_some(true);
     let loss_notifications = attach.as_ref().map(|(_, req)| req.loss_notifications);
     let paint_end = attach.as_ref().map(|(_, req)| req.paint_end);
+    let observer_input = attach.as_ref().map(|(_, req)| req.observe && req.observer_input);
+    let input_notifications = attach.as_ref().map(|(_, req)| req.input_notifications);
     let (started, channel, resize_notifications) = start(core, p, template, attach).await?;
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
@@ -89,6 +93,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
         return Err(error);
     }
     Ok(RunResult {
+        observer_input,
+        input_notifications,
+        env_replace,
         terminal: Public(started),
         first_message,
         wait,
@@ -164,7 +171,7 @@ pub(super) async fn start(
     let cwd = crate::exec::folder(p.cwd.as_deref(), from_afar);
     let base = crate::platform::program_env().await;
     let fallback_env = p.exit_fallback.as_ref().map(|_| base.clone());
-    let env = child_env(base, p.env.clone());
+    let env = child_env_with_policy(base, p.env.clone(), p.env_replace);
     let identity = terminal_identity(&env);
     // Set once, at start: an explicit parent, else the calling terminal.
     let parent = match (&p.parent, &p.caller) {
@@ -226,6 +233,7 @@ pub(super) async fn start(
         terminal.scope = Some(scope);
         terminal.resume = resume;
         terminal.restart_env = p.env;
+        terminal.restart_env_replace = p.env_replace;
         if let Some(recovery) = p.recovery {
             terminal.arm_recovery(recovery.command, recovery.folder, recovery.env);
         }
@@ -239,6 +247,8 @@ pub(super) async fn start(
             let resize = req.observe && req.resize_notifications;
             let request = crate::viewers::AttachRequest {
                 observe: req.observe,
+                observer_input: req.observer_input,
+                input_notifications: req.input_notifications,
                 loss_notifications: req.loss_notifications,
                 paint_end: req.paint_end,
                 resize_notifications: req.resize_notifications,
@@ -305,15 +315,18 @@ pub(crate) fn terminal_env(
     mut env: BTreeMap<String, String>,
     resume: Option<&crate::resume::Resume>,
 ) -> (BTreeMap<String, String>, String) {
-    env.insert("HC_TERMINAL_ID".into(), crate::terminals::address(id));
-    env.insert("HC_TERMINAL_SOCKET".into(), core.paths.socket.display().to_string());
     let scope = crate::sweep::token();
-    env.insert(crate::sweep::VAR.into(), scope.clone());
-    // Preserve the requested spelling, including symlinks.
-    env.insert("PWD".into(), cwd.into());
+    let mut managed = BTreeMap::from([
+        ("HC_TERMINAL_ID".into(), crate::terminals::address(id)),
+        ("HC_TERMINAL_SOCKET".into(), core.paths.socket.display().to_string()),
+        (crate::sweep::VAR.into(), scope.clone()),
+        // Preserve the requested spelling, including symlinks.
+        ("PWD".into(), cwd.into()),
+    ]);
     if let Some(resume) = resume {
-        env.insert(crate::resume::TOKEN.into(), resume.token().into());
+        managed.insert(crate::resume::TOKEN.into(), resume.token().into());
     }
+    crate::platform::merge_env(&mut env, managed);
     (env, scope)
 }
 
@@ -327,8 +340,18 @@ pub(crate) fn terminal_identity(env: &BTreeMap<String, String>) -> String {
     .to_string()
 }
 
-/// The core's environment with its own terminal identity and explicit client overrides.
+/// The core environment with its terminal identity and explicit client overrides.
 pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    child_env_with_policy(base, extra, false)
+}
+
+/// A replacement environment never draws inherited values or a system locale.
+pub(crate) fn child_env_with_policy(
+    base: BTreeMap<String, String>,
+    extra: BTreeMap<String, String>,
+    replace: bool,
+) -> BTreeMap<String, String> {
+    let base = if replace { BTreeMap::new() } else { base };
     let identity_key =
         |key: &str| IDENTITY_VARS.iter().copied().find(|name| crate::platform::environment_key_eq(key.as_ref(), name));
     let mut env: BTreeMap<String, String> = base
@@ -345,9 +368,9 @@ pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, 
     crate::platform::merge_env(&mut env, extra);
     env.retain(|key, _| !crate::platform::resume_env(key.as_ref()));
     if let Ok(session) = std::env::var("HC_SESSION") {
-        env.insert("HC_SESSION".into(), session);
+        crate::platform::merge_env(&mut env, [("HC_SESSION".into(), session)].into());
     }
-    if let Some(lang) = crate::locale::for_programs(&env) {
+    if !replace && let Some(lang) = crate::locale::for_programs(&env) {
         env.insert("LANG".into(), lang); // a core started from Finder has none
     }
     if env.get("TERM_PROGRAM").is_some_and(|p| p == "herdr") {
@@ -362,6 +385,20 @@ pub(crate) fn child_env(base: BTreeMap<String, String>, extra: BTreeMap<String, 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replacement_environment_excludes_core_variables_but_keeps_requested_ones() {
+        let base = [("INHERITED_ONLY".into(), "secret".into()), ("SHARED".into(), "core".into())].into();
+        let requested = [("SHARED".into(), "requested".into()), ("REQUEST_ONLY".into(), "value".into())].into();
+        let env = super::child_env_with_policy(base, requested, true);
+        assert!(!env.contains_key("INHERITED_ONLY"));
+        assert_eq!(env["SHARED"], "requested");
+        assert_eq!(env["REQUEST_ONLY"], "value");
+        assert!(env.contains_key("TERM"), "core-managed terminal identity remains");
+
+        let base = [("INHERITED_ONLY".into(), "ordinary".into())].into();
+        let env = super::child_env_with_policy(base, Default::default(), false);
+        assert_eq!(env["INHERITED_ONLY"], "ordinary");
+    }
     #[test]
     fn child_env_replaces_herdr_and_preserves_an_explicit_empty_ghostty_version() {
         let (program, version) = if cfg!(windows) {

@@ -110,9 +110,19 @@ most 16 MiB.
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
 | 7 | INPUT_REJECTED | core → viewer: input was not delivered, with a UTF-8 explanation |
 | 8 | OUTPUT_LOST | core → viewer: output was dropped; empty payload |
+| 9 | INPUT_ELSEWHERE | core → viewer: another viewer's human input was forwarded; empty payload |
 | 10 | PAINT_END | core → viewer: paint complete; empty payload |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
+
+### Replacing a run's environment
+
+`terminal.run` normally overlays `env` on the core's program environment. Set
+`env_replace: true` to start with the supplied environment instead; core-managed
+terminal identity and session variables are still added. The reply confirms
+`env_replace: true`, and cores advertise `env_replace` in `hello.features`.
+With `on`, a core without this feature returns `needs_update` before starting
+the program. The replacement policy also applies when a kept terminal is restarted.
 
 ### Attach streams
 
@@ -134,7 +144,8 @@ minus terminal queries the core already answered. The core never encodes
 keys: a viewer that honors 9001 sends key events in that format itself.
 The viewer sends keys as DATA on the same channel, and RESIZE,
 FOCUS and FACTS as it changes. The last active viewer sets the size
-(active: it attached, typed, resized or gained focus); `observe` viewers never type or resize.
+(active: it attached, typed, resized or gained focus); `observe` viewers do not
+set size or display facts.
 A viewer starts unfocused, so send FOCUS 1 once attached when its window already
 has focus. A program counts as focused while any typing viewer is focused. With focus
 reports (mode 1004) on, it gets `CSI I` for each FOCUS 1, `CSI O` when FOCUS 0 or a
@@ -170,6 +181,22 @@ frames, including on core-to-core relays and reconnects.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.
 
+An observer can request `observer_input: true` together with `observe: true`
+in `terminal.attach` or the run's `attach` object. Require `observer_input` in
+`hello.features` and `observer_input: true` in the reply before sending DATA or
+AUTOMATIC_INPUT. The observer can type without taking size or display ownership.
+For an attached run with this option, when no typing viewer remains, the grid
+returns to the size requested by the run, rather than the configured headless size.
+A path that loses this capability on reconnect closes the stream.
+
+A viewer can request `input_notifications: true` on either attach form. Require
+`input_notifications` in `hello.features` and in the reply. The core sends an empty
+INPUT_ELSEWHERE when another viewer's human DATA input was forwarded to the program;
+automatic input and the viewer's own input do not generate it. Forwarding does not
+confirm delivery to the PTY. INPUT_ELSEWHERE is coalesced while unsent: it signals
+that input occurred, not how many frames were sent. A path that loses this capability
+on reconnect closes the stream.
+
 A viewer can request `paint_end: true` in `terminal.attach` or the run's
 `attach` object. Require `paint_end` in `hello.features` and `paint_end: true`
 in the reply. A supporting path sends the empty PAINT_END frame after each
@@ -192,7 +219,8 @@ OUTPUT_LOST, then RESIZE, then the repaint DATA. If no output is displaced,
 resize does not itself produce OUTPUT_LOST. A relay reconnect produces OUTPUT_LOST before its fresh
 paint even with an empty queue, since output may have been lost during the
 disconnection. Without confirmation, the legacy repaint is not marked. A
-stalled stream never blocks channel 0 or other streams.
+stalled stream never blocks channel 0 or other streams. OUTPUT_LOST is coalesced
+while unsent.
 
 A viewer detaches by sending CLOSE; the core answers with an empty CLOSE.
 When the program ends, the core sends CLOSE with

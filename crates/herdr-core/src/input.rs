@@ -46,6 +46,8 @@ pub struct Gate {
     delivery: Option<oneshot::Sender<()>>,
     held: Vec<u8>,
     held_human: bool,
+    // These sources are ephemeral: connections do not survive a core handover.
+    held_sources: Vec<(Weak<Conn>, u32)>,
     draft: usize,
     pasting: bool,
     sequence: Vec<u8>,
@@ -305,6 +307,19 @@ impl Gate {
         }
     }
 
+    /// Record one filtered human DATA frame, after all its pieces entered the gate.
+    /// A busy gate reports it only when the held bytes are forwarded.
+    pub(crate) fn note_human_input(&mut self, conn: &Arc<Conn>, channel: u32) -> bool {
+        if !self.busy {
+            return false;
+        }
+        let source = Arc::downgrade(conn);
+        if !self.held_sources.iter().any(|(other, ch)| *ch == channel && Weak::ptr_eq(other, &source)) {
+            self.held_sources.push((source, channel));
+        }
+        true
+    }
+
     /// Viewer bytes: straight through, or held while an agent types.
     /// Only human input resets the quiet period.
     pub fn viewer(&mut self, bytes: &[u8], human: bool) -> Vec<u8> {
@@ -503,11 +518,37 @@ impl Core {
         }
         let gate = st.gates.get_mut(&id).expect("delivery gate");
         gate.delivery = None;
-        let held = gate.set_busy(false);
-        if let Some(link) = st.link(id) {
-            link.input(id, &held);
-        }
+        self.release_held_input(&mut st, id, &[]);
         Ok(out)
+    }
+
+    /// Notify other opted-in streams after human input was queued to the holder.
+    pub(crate) fn notify_input_elsewhere(&self, st: &State, id: u32, source: &Weak<Conn>, channel: u32) {
+        for viewer in st.viewers.get(&id).into_iter().flatten() {
+            if viewer.input_notifications
+                && !(viewer.channel == channel && Weak::ptr_eq(&Arc::downgrade(&viewer.conn), source))
+            {
+                viewer.conn.with(|out| out.ordered_input_elsewhere(viewer.channel));
+            }
+        }
+    }
+
+    /// Release a busy gate, then announce the held human sources only if its
+    /// combined bytes were successfully queued to the holder. Extra bytes are
+    /// terminal-generated replies and have no source of their own. Returns true
+    /// when there were no held viewer bytes.
+    pub(crate) fn release_held_input(&self, st: &mut State, id: u32, extra: &[u8]) -> bool {
+        let gate = st.gates.entry(id).or_default();
+        let mut bytes = gate.set_busy(false);
+        let was_empty = bytes.is_empty();
+        let sources = std::mem::take(&mut gate.held_sources);
+        bytes.extend_from_slice(extra);
+        if st.link(id).is_some_and(|link| link.try_input(id, &bytes)) {
+            for (source, channel) in sources {
+                self.notify_input_elsewhere(st, id, &source, channel);
+            }
+        }
+        was_empty
     }
 
     /// Paste + Enter, after a person has paused typing. Refuses a blocked
@@ -704,6 +745,27 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_gate_retains_distinct_human_sources_until_release() {
+        let first = Arc::new(Conn::default());
+        let second = Arc::new(Conn::default());
+        let mut gate = Gate::default();
+        assert!(!gate.note_human_input(&first, 1));
+        gate.set_busy(true);
+        assert!(gate.viewer_from(b"a", true, Some((&first, 1))).is_empty());
+        assert!(gate.note_human_input(&first, 1));
+        assert!(gate.viewer_from(b"b", true, Some((&first, 1))).is_empty());
+        assert!(gate.note_human_input(&first, 1));
+        assert!(gate.viewer_from(b"c", true, Some((&second, 1))).is_empty());
+        assert!(gate.note_human_input(&second, 1));
+        assert_eq!(gate.held_sources.len(), 2);
+        assert_eq!(gate.set_busy(false), b"abc");
+        let sources = std::mem::take(&mut gate.held_sources);
+        assert!(Weak::ptr_eq(&sources[0].0, &Arc::downgrade(&first)));
+        assert!(Weak::ptr_eq(&sources[1].0, &Arc::downgrade(&second)));
+        assert!(gate.held_sources.is_empty());
+    }
 
     #[test]
     fn automatic_replies_preserve_the_human_quiet_gate() {

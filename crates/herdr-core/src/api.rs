@@ -19,12 +19,15 @@ pub const FEATURES: &[&str] = &[
     "framed",
     "attach",
     "run_attach",
+    "env_replace",
     "loss_notifications",
     "paint_end",
     "events",
     "status",
     "shell",
     "resize_notifications",
+    "observer_input",
+    "input_notifications",
     "automatic_input",
     "restart_environment",
     "put_chunks",
@@ -53,7 +56,7 @@ use put::*;
 pub use put::{begin_read, forget_puts};
 mod waiting;
 use run::*;
-pub(crate) use run::{child_env, not_stopping, tail, terminal_env, terminal_identity};
+pub(crate) use run::{child_env, child_env_with_policy, not_stopping, tail, terminal_env, terminal_identity};
 use terminal_replies::{GetParams, GetResult, LabelResult, terminal_get, terminal_label};
 pub use types::*;
 use waiting::*;
@@ -617,6 +620,8 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     }
     let req = crate::viewers::AttachRequest {
         observe: p.observe,
+        observer_input: p.observer_input,
+        input_notifications: p.input_notifications,
         loss_notifications: p.loss_notifications,
         paint_end: p.paint_end,
         resize_notifications: p.resize_notifications,
@@ -628,6 +633,8 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     };
     let (channel, terminal) = core.attach(conn, id, req)?;
     Ok(AttachResult {
+        observer_input: p.observe && p.observer_input,
+        input_notifications: p.input_notifications,
         channel,
         loss_notifications: p.loss_notifications,
         paint_end: p.paint_end,

@@ -729,6 +729,13 @@ fn a_child_ends_with_its_parent_on_another_machine_too() {
     let out =
         s.cmd().env("HC_TERMINAL_ID", &parent).args(["run", "--bg", "--on", "rohan", "sleep", "100"]).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    wait_until("remote child listed under local parent", || {
+        s.json(&["ls"])["terminals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|terminal| terminal["address"] == "rohan/t1" && terminal["parent"] == parent.as_str())
+    });
     touch(&s, "go");
     wait_until("the child there ended", || get(&rohan, "t1")["state"] == "finished");
 }
