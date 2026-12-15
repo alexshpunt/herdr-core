@@ -88,7 +88,7 @@ Arguments:
 
 Options:
       --json               JSON output even in a terminal
-      --observe            Watch only: never type or resize
+      --observe            Observe without controlling size or display; input requires observer_input
       --history <HISTORY>  Scrollback lines to show first (main screen only) [default: 0]
   -h, --help               Print help
 ```
