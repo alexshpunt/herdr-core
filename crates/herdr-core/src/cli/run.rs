@@ -59,7 +59,7 @@ fn trailing_flags(paths: &Paths, argv: &[String]) -> Result<Option<(RunParams, b
     let args =
         ["hc".to_string(), "run".into()].into_iter().chain(flags).chain(["--".into(), argv[0].clone()]).chain(task);
     match Cli::try_parse_from(args) {
-        Ok(Cli { cmd: Some(Cmd::Run(q)), json, .. }) => Ok(Some((q, json))),
+        Ok(Cli { cmd: Some(Cmd::Run(q)), json, .. }) => Ok(Some((*q, json))),
         Ok(_) => Ok(None),
         Err(e) => Err(RpcError::new("usage", usage_message(&e), "see `hc run --help`")),
     }
