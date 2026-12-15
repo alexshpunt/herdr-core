@@ -108,10 +108,23 @@ most 16 MiB.
 | 4 | FOCUS | viewer → core: 1 gained focus, 0 lost it |
 | 5 | FACTS | viewer → core: JSON display facts (`Display` in the schema) |
 | 6 | AUTOMATIC_INPUT | viewer → core: terminal-generated reply bytes, not human activity |
+| 7 | INPUT_REJECTED | core → viewer: input was not delivered, with a UTF-8 explanation |
+| 8 | OUTPUT_LOST | core → viewer: output was dropped; empty payload |
+| 10 | PAINT_END | core → viewer: paint complete; empty payload |
 
 Channel 0 carries JSON-RPC both ways. Calls on it run side by side.
 
 ### Attach streams
+
+A framed `terminal.run` can pass `attach` with the viewer fields of
+`terminal.attach` (except `terminal`), and returns `channel` alongside the
+terminal record. The core registers that viewer before spawning the program,
+so even a short-lived program's output and exit arrive on the stream. Check
+`run_attach` in `hello.features` first. With `on`, a core that lacks this
+feature fails with `needs_update` rather than starting an unattached program.
+A plain connection gets `needs_framed`. The reply precedes stream frames.
+An attached run cannot use `wait` or a template with a first message; wait
+separately with `terminal.wait`.
 
 `terminal.attach` returns a `channel`. On it the core sends the first paint
 (the current screen, optional history, the latest status report and title,
@@ -157,10 +170,29 @@ frames, including on core-to-core relays and reconnects.
 Without this opt-in, existing event-driven observers keep their previous output
 behavior: no additional resize paints or RESIZE frames.
 
+A viewer can request `paint_end: true` in `terminal.attach` or the run's
+`attach` object. Require `paint_end` in `hello.features` and `paint_end: true`
+in the reply. A supporting path sends the empty PAINT_END frame after each
+initial or replacement paint, before any subsequent live DATA. With both loss
+and resize notifications, the order is OUTPUT_LOST (when output was dropped),
+RESIZE (when the grid changed), paint DATA, PAINT_END, live DATA. PAINT_END
+consumes no credit and is delivered after the paint even when its last byte
+exhausts the window. A relay that loses paint-end support on reconnect closes
+the stream rather than silently dropping boundaries.
+
 Flow control: a stream starts with 256 KiB of credit. The viewer sends
 CREDIT for the bytes it has written out. A viewer that falls more than
-4 MiB behind gets a fresh repaint instead of the backlog. A stalled stream
-never blocks channel 0 or other streams.
+4 MiB behind gets a fresh repaint instead of the backlog. This limit also
+applies while an attached run is waiting for its reply. To detect a gap, request
+`loss_notifications: true` in `terminal.attach` or the run's `attach` object.
+Require `loss_notifications` in `hello.features` and `loss_notifications: true`
+in the reply. A supporting path sends OUTPUT_LOST before the replacement DATA
+paint, then live DATA. A resize repaint that replaces queued output sends
+OUTPUT_LOST, then RESIZE, then the repaint DATA. If no output is displaced,
+resize does not itself produce OUTPUT_LOST. A relay reconnect produces OUTPUT_LOST before its fresh
+paint even with an empty queue, since output may have been lost during the
+disconnection. Without confirmation, the legacy repaint is not marked. A
+stalled stream never blocks channel 0 or other streams.
 
 A viewer detaches by sending CLOSE; the core answers with an empty CLOSE.
 When the program ends, the core sends CLOSE with

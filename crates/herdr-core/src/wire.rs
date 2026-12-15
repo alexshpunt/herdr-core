@@ -23,6 +23,10 @@ pub const FACTS: u8 = 5;
 pub const AUTOMATIC_INPUT: u8 = 6;
 /// Core → viewer: an input packet was not delivered, with a UTF-8 explanation.
 pub const INPUT_REJECTED: u8 = 7;
+/// Core → viewer: output was replaced by a repaint; empty payload.
+pub const OUTPUT_LOST: u8 = 8;
+/// Core → viewer: the preceding paint is complete; empty payload.
+pub const PAINT_END: u8 = 10;
 
 /// Credit a stream starts with before the viewer acknowledges anything.
 pub const WINDOW: usize = 256 * 1024;
@@ -169,7 +173,12 @@ impl Conn {
 
 struct Stream {
     pending: VecDeque<u8>,
-    resizes: VecDeque<(usize, Vec<u8>)>,
+    /// Ordered non-DATA markers, indexed by bytes ahead of each marker.
+    markers: VecDeque<(usize, u8, Vec<u8>)>,
+    loss_notifications: bool,
+    paint_end: bool,
+    /// DATA delivered on a relayed stream but not yet credited by its viewer.
+    relay_uncredited: usize,
     paused: bool,
     credit: usize,
     /// The program ended: CLOSE (with this reason) once `pending` is out.
@@ -177,6 +186,14 @@ struct Stream {
     /// This channel is relayed to another core.
     relayed: bool,
     terminal: Option<Box<str>>,
+}
+
+impl Stream {
+    /// A completed paint still needs its boundary even when later output is replaced.
+    fn preserve_completed_paints(&mut self) {
+        let complete = self.markers.iter().take_while(|(at, kind, _)| *at == 0 && *kind == PAINT_END).count();
+        self.markers.truncate(complete);
+    }
 }
 
 /// What one connection still has to send. Control frames always go first;
@@ -210,7 +227,10 @@ impl Outbox {
             channel,
             Stream {
                 pending: VecDeque::new(),
-                resizes: VecDeque::new(),
+                markers: VecDeque::new(),
+                loss_notifications: false,
+                paint_end: false,
+                relay_uncredited: 0,
                 paused: false,
                 credit: WINDOW,
                 ending: None,
@@ -256,21 +276,93 @@ impl Outbox {
         self.streams.get(&channel).is_some_and(|s| !s.paused && s.credit > 0)
     }
 
+    pub(crate) fn set_loss_notifications(&mut self, channel: u32, enabled: bool) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.loss_notifications = enabled;
+        }
+    }
+
+    pub(crate) fn set_paint_end(&mut self, channel: u32, enabled: bool) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.paint_end = enabled;
+        }
+    }
+
+    /// Queue a complete local paint and its optional boundary as one operation.
+    pub(crate) fn paint(&mut self, channel: u32, bytes: &[u8]) -> bool {
+        if !self.data(channel, bytes) {
+            return false;
+        }
+        if let Some(s) = self.streams.get_mut(&channel)
+            && s.paint_end
+        {
+            s.markers.push_back((s.pending.len(), PAINT_END, Vec::new()));
+        }
+        true
+    }
+
+    /// Relay a paint boundary behind all bytes already received from upstream.
+    pub(crate) fn ordered_paint_end(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.markers.push_back((s.pending.len(), PAINT_END, Vec::new()));
+        }
+    }
+
     /// Supersede pending output with a new grid and an authoritative repaint.
     /// A partly delivered escape sequence is cancelled by the repaint's CAN.
     pub fn resize(&mut self, channel: u32, size: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
+            let lost =
+                s.loss_notifications && (!s.pending.is_empty() || s.markers.iter().any(|(_, k, _)| *k == OUTPUT_LOST));
             s.pending.clear();
-            s.resizes.clear();
-            s.resizes.push_back((0, size.to_vec()));
+            s.preserve_completed_paints();
+            if lost {
+                s.markers.push_back((0, OUTPUT_LOST, Vec::new()));
+            }
+            s.markers.push_back((0, RESIZE, size.to_vec()));
         }
     }
 
     /// Relay boundaries keep bytes already charged to the upstream credit window.
     pub fn ordered_resize(&mut self, channel: u32, size: &[u8]) {
         if let Some(s) = self.streams.get_mut(&channel) {
-            s.resizes.push_back((s.pending.len(), size.to_vec()));
+            s.markers.push_back((s.pending.len(), RESIZE, size.to_vec()));
         }
+    }
+
+    /// Before reattaching an opted-in relay, replace its old queued bytes with
+    /// a loss marker; the remote attach supplies the replacement paint.
+    pub(crate) fn prepare_reattach(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel)
+            && s.loss_notifications
+        {
+            s.pending.clear();
+            s.preserve_completed_paints();
+            s.markers.push_back((0, OUTPUT_LOST, Vec::new()));
+        }
+    }
+
+    /// Output skipped while a replacement resize paint is pending is lost too.
+    pub(crate) fn loss_before_paint(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel)
+            && s.loss_notifications
+            && !s.markers.iter().any(|(at, kind, _)| *at == 0 && *kind == OUTPUT_LOST)
+        {
+            let completed = s.markers.iter().take_while(|(at, kind, _)| *at == 0 && *kind == PAINT_END).count();
+            s.markers.insert(completed, (0, OUTPUT_LOST, Vec::new()));
+        }
+    }
+
+    /// Relay an ordered loss marker without overtaking already queued DATA.
+    pub(crate) fn ordered_loss(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.markers.push_back((s.pending.len(), OUTPUT_LOST, Vec::new()));
+        }
+    }
+
+    /// Discard a stream that was never returned to its caller.
+    pub(crate) fn discard(&mut self, channel: u32) {
+        self.streams.remove(&channel);
     }
 
     /// Ends a stream now (the viewer detached): whatever is queued is dropped.
@@ -291,16 +383,29 @@ impl Outbox {
         }
     }
 
+    /// Finish an existing stream only if it has no earlier close reason.
+    pub(crate) fn finish_if_open(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel)
+            && s.ending.is_none()
+        {
+            s.relayed = false;
+            s.ending = Some(Vec::new());
+        }
+    }
+
     /// Queues stream output. Returns false (and drops the backlog) when the
     /// viewer is too far behind: the caller replaces it with a repaint.
     pub fn data(&mut self, channel: u32, bytes: &[u8]) -> bool {
         let Some(s) = self.streams.get_mut(&channel) else { return true };
         if s.pending.len() + bytes.len() > MAX_PENDING {
             s.pending.clear();
-            let latest = s.resizes.pop_back();
-            s.resizes.clear();
-            if let Some((_, size)) = latest {
-                s.resizes.push_back((0, size));
+            let latest = s.markers.iter().rev().find(|(_, kind, _)| *kind == RESIZE).map(|(_, _, size)| size.clone());
+            s.preserve_completed_paints();
+            if s.loss_notifications {
+                s.markers.push_back((0, OUTPUT_LOST, Vec::new()));
+            }
+            if let Some(size) = latest {
+                s.markers.push_back((0, RESIZE, size));
             }
             return false;
         }
@@ -332,6 +437,16 @@ impl Outbox {
         }
     }
 
+    /// Only credit bytes actually delivered downstream. Forwarding an excess
+    /// credit to another core would defeat the relay's bounded receive window.
+    pub(crate) fn relay_credit(&mut self, channel: u32, bytes: usize) -> usize {
+        let Some(s) = self.streams.get_mut(&channel) else { return 0 };
+        let accepted = bytes.min(s.relay_uncredited);
+        s.relay_uncredited -= accepted;
+        s.credit = s.credit.saturating_add(accepted);
+        accepted
+    }
+
     #[cfg(test)]
     pub fn next_frame(&mut self) -> Option<Vec<u8>> {
         self.take_frame(|_, _| {})
@@ -346,8 +461,10 @@ impl Outbox {
             self.control_bytes -= frame.len();
             return Some(frame);
         }
-        if let Some((&channel, _)) =
-            self.streams.iter().find(|(_, s)| !s.paused && s.ending.is_some() && s.pending.is_empty())
+        if let Some((&channel, _)) = self
+            .streams
+            .iter()
+            .find(|(_, s)| !s.paused && s.ending.is_some() && s.pending.is_empty() && s.markers.is_empty())
         {
             let reason = self.streams.remove(&channel).and_then(|s| s.ending).unwrap_or_default();
             return Some(encode(channel, CLOSE, &reason));
@@ -355,22 +472,32 @@ impl Outbox {
         let ready: Vec<u32> = self
             .streams
             .iter()
-            .filter(|(_, s)| !s.paused && s.credit > 0 && !s.pending.is_empty())
+            .filter(|(_, s)| {
+                !s.paused
+                    && ((s.credit > 0 && !s.pending.is_empty())
+                        || s.markers.front().is_some_and(|(at, kind, _)| *at == 0 && *kind == PAINT_END)
+                        || (s.ending.is_some()
+                            && s.pending.is_empty()
+                            && s.markers.front().is_some_and(|(at, _, _)| *at == 0)))
+            })
             .map(|(ch, _)| *ch)
             .collect();
         let channel = *ready.iter().find(|ch| **ch > self.turn).or(ready.first())?;
         self.turn = channel;
         let s = self.streams.get_mut(&channel).expect("ready stream");
-        if s.resizes.front().is_some_and(|(at, _)| *at == 0) {
-            let (_, size) = s.resizes.pop_front().unwrap();
-            return Some(encode(channel, RESIZE, &size));
+        if s.markers.front().is_some_and(|(at, _, _)| *at == 0) {
+            let (_, kind, payload) = s.markers.pop_front().unwrap();
+            return Some(encode(channel, kind, &payload));
         }
-        let boundary = s.resizes.front().map_or(usize::MAX, |(at, _)| *at);
+        let boundary = s.markers.front().map_or(usize::MAX, |(at, _, _)| *at);
         let n = s.pending.len().min(s.credit).min(CHUNK).min(boundary);
-        for (at, _) in &mut s.resizes {
+        for (at, _, _) in &mut s.markers {
             *at -= n;
         }
         s.credit -= n;
+        if s.relayed {
+            s.relay_uncredited += n;
+        }
         let chunk: Vec<u8> = s.pending.drain(..n).collect();
         if let Some(terminal) = &s.terminal {
             count(terminal, n);
@@ -408,6 +535,102 @@ mod tests {
                 {"terminal": "t7", "count": 3, "bytes": CHUNK + 1 + b"other viewer".len()}
             ])
         );
+    }
+
+    #[test]
+    fn paint_boundaries_separate_paints_from_live_data_and_do_not_need_credit() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.set_paint_end(1, true);
+        out.paint(1, &vec![b'p'; WINDOW]);
+        out.data(1, b"live");
+        for _ in 0..WINDOW / CHUNK {
+            assert_eq!(out.next_frame().unwrap()[4], DATA);
+        }
+        let end = out.next_frame().unwrap();
+        assert_eq!((end[4], end.len()), (PAINT_END, HEADER));
+        assert!(out.next_frame().is_none());
+        out.credit(1, 4);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"live");
+        assert!(out.next_frame().is_none());
+
+        out.open(2);
+        out.paint(2, b"legacy paint");
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"legacy paint");
+        assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn resize_preserves_a_completed_boundary_and_marks_replacement_paint() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.set_loss_notifications(1, true);
+        out.set_paint_end(1, true);
+        out.paint(1, b"first");
+        out.data(1, b"superseded");
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"first");
+        out.resize(1, &[80, 0, 24, 0]);
+        out.paint(1, b"repaint");
+        out.data(1, b"live");
+        assert_eq!(out.next_frame().unwrap()[4], PAINT_END);
+        assert_eq!(out.next_frame().unwrap()[4], OUTPUT_LOST);
+        assert_eq!(out.next_frame().unwrap()[4], RESIZE);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"repaint");
+        assert_eq!(out.next_frame().unwrap()[4], PAINT_END);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"live");
+        assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn relayed_paint_boundary_follows_upstream_bytes() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.data(1, b"paint");
+        out.ordered_paint_end(1);
+        out.data(1, b"live");
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"paint");
+        assert_eq!(out.next_frame().unwrap()[4], PAINT_END);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"live");
+    }
+
+    #[test]
+    fn reconnect_loss_is_sent_before_close_even_without_data_or_credit() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.set_relayed(1, true);
+        out.set_loss_notifications(1, true);
+        out.data(1, &vec![b'x'; WINDOW]);
+        while out.next_frame().is_some() {}
+        out.prepare_reattach(1);
+        out.finish(1, b"ended while disconnected");
+        let loss = out.next_frame().unwrap();
+        assert_eq!(loss[4], OUTPUT_LOST);
+        assert_eq!(loss.len(), HEADER);
+        let close = out.next_frame().unwrap();
+        assert_eq!(close[4], CLOSE);
+        assert_eq!(&close[HEADER..], b"ended while disconnected");
+        assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn resize_only_reports_loss_when_it_supersedes_output() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.set_loss_notifications(1, true);
+
+        out.resize(1, &[80, 0, 24, 0]);
+        out.data(1, b"paint");
+        assert_eq!(out.next_frame().unwrap()[4], RESIZE);
+        assert_eq!(out.next_frame().unwrap()[4], DATA);
+        assert!(out.next_frame().is_none());
+
+        out.data(1, b"unread output");
+        out.resize(1, &[90, 0, 30, 0]);
+        out.data(1, b"new paint");
+        assert_eq!(out.next_frame().unwrap()[4], OUTPUT_LOST);
+        assert_eq!(out.next_frame().unwrap()[4], RESIZE);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"new paint");
+        assert!(out.next_frame().is_none());
     }
 
     #[test]

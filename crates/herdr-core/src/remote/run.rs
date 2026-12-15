@@ -81,21 +81,7 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     }
     let deadline = if method == "terminal.send" { Duration::MAX } else { deadline_for(core, method, &params) };
     let line = line(core, m).await?;
-    if method == "terminal.run"
-        && !params["exit_fallback"].is_null()
-        && !line.features.iter().any(|f| f == crate::exit_fallback::FEATURE)
-    {
-        return Err(RpcError::new("unsupported", format!("{}'s core does not offer exit fallback", m.name), ""));
-    }
-    // An older core would read no program as "nothing to run".
-    let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
-    if method == "terminal.run" && own_shell && !line.features.iter().any(|f| f == "shell") {
-        return Err(RpcError::new(
-            "needs_update",
-            format!("{}'s hc is older and can't pick its own shell", m.name),
-            format!("hc machine update {}", m.name),
-        ));
-    }
+    check_compatibility(&line, m, method, &params)?;
     let grant = RunGrant::start(core, m, method, &params);
     let result = line.call(&m.name, method, params, deadline).await;
     if let Some(grant) = grant {
@@ -111,4 +97,114 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
     })?;
     // Document contents are opaque: address-shaped keys belong to the client.
     Ok(if method.starts_with("doc.") { reply } else { localize(core, &m.name, &[], reply) })
+}
+
+fn check_compatibility(line: &Line, m: &Machine, method: &str, params: &Value) -> Result<(), RpcError> {
+    if method == "terminal.run"
+        && !params["exit_fallback"].is_null()
+        && !line.features.iter().any(|f| f == crate::exit_fallback::FEATURE)
+    {
+        return Err(RpcError::new("unsupported", format!("{}'s core does not offer exit fallback", m.name), ""));
+    }
+    let own_shell = params["argv"].as_array().is_none_or(Vec::is_empty) || params.get("line").is_some();
+    if method == "terminal.run" && own_shell && !line.features.iter().any(|f| f == "shell") {
+        return Err(RpcError::new(
+            "needs_update",
+            format!("{}'s hc is older and can't pick its own shell", m.name),
+            format!("hc machine update {}", m.name),
+        ));
+    }
+    Ok(())
+}
+
+/// Start and attach on the destination in one call, relaying its viewer from the first byte.
+pub async fn run_attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
+    let line = line(core, m).await?;
+    if !line.features.iter().any(|f| f == "run_attach") {
+        return Err(RpcError::new(
+            "needs_update",
+            format!("{}'s hc does not support starting with a viewer", m.name),
+            format!("hc machine update {}", m.name),
+        ));
+    }
+    check_compatibility(&line, m, "terminal.run", &params)?;
+    params["die_with_parent"] = json!(params["outlive_parent"] != true);
+    if params["attach"].is_object() {
+        viewers::negotiate_resize(&line, &mut params["attach"]);
+        viewers::negotiate_loss(&line, &mut params["attach"]);
+        viewers::negotiate_paint_end(&line, &mut params["attach"]);
+    }
+    let deadline = deadline_for(core, "terminal.run", &params);
+    let here = conn.new_channel();
+    conn.with(|out| out.open_paused(here));
+    let grant = RunGrant::start(core, m, "terminal.run", &params);
+    let result =
+        line.call_into(&m.name, "terminal.run", params.clone(), Some(((conn.clone(), here), false)), deadline).await;
+    if let Some(grant) = grant {
+        grant.answered(&result);
+    }
+    let mut reply = match result {
+        Ok(reply) => reply,
+        Err(e) => {
+            conn.with(|out| out.discard(here));
+            return Err(address::localize_error(core, &m.name, e));
+        }
+    };
+    let there = reply["channel"].as_u64().unwrap_or_default() as u32;
+    let mut attach = params["attach"].clone();
+    let enabled =
+        attach["observe"] == true && attach["resize_notifications"] == true && reply["resize_notifications"] == true;
+    reply["resize_notifications"] = enabled.into();
+    attach["resize_notifications"] = enabled.into();
+    let loss_notifications = attach["loss_notifications"] == true && reply["loss_notifications"] == true;
+    reply["loss_notifications"] = loss_notifications.into();
+    attach["loss_notifications"] = loss_notifications.into();
+    let paint_end = attach["paint_end"] == true && reply["paint_end"] == true;
+    reply["paint_end"] = paint_end.into();
+    attach["paint_end"] = paint_end.into();
+    let automatic_input = viewers::automatic_input(&line, &reply);
+    reply["automatic_input"] = automatic_input.into();
+    let terminal = reply["address"].as_str().unwrap_or_default().to_owned();
+    attach["terminal"] = terminal.clone().into();
+    let viewer = viewers::Relayed {
+        automatic_input,
+        line: line.clone(),
+        there,
+        conn: conn.clone(),
+        machine: m.id.clone(),
+        terminal,
+        params: attach,
+        active_at: std::time::Instant::now(),
+        size_pending: false,
+        exec_stream: false,
+    };
+    conn.with(|out| {
+        out.set_relayed(here, true);
+        out.set_loss_notifications(here, loss_notifications);
+    });
+    // CLOSE can arrive immediately after the reply. Register only while the
+    // remote stream still exists, under the same lock used by CLOSE.
+    let mut st = core.lock();
+    let mut streams = lock(&line.streams);
+    let disconnected = line.closed.load(Ordering::Relaxed);
+    let gone = conn.gone.load(Ordering::SeqCst);
+    let registered = streams.contains_key(&there) && !gone;
+    if registered {
+        st.relayed.insert((conn_key(conn), here), viewer);
+    } else if gone && streams.remove(&there).is_some() {
+        let _ = line.frames.send(wire::encode(there, wire::CLOSE, b""));
+    }
+    drop(streams);
+    drop(st);
+    if !registered && disconnected {
+        // The line drained before the relay was registered, so it cannot be
+        // reattached. End the viewer rather than leaving its channel hanging.
+        conn.with(|out| out.finish_if_open(here));
+    }
+    reply["channel"] = here.into();
+    let reply = localize(core, &m.name, &[], reply);
+    if let Some(address) = reply["address"].as_str() {
+        conn.outbox().set_terminal(here, address);
+    }
+    Ok(reply)
 }

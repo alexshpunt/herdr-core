@@ -62,6 +62,8 @@ fn rgb(hex: &Option<String>) -> Option<Rgb> {
 
 pub struct AttachRequest {
     pub observe: bool,
+    pub loss_notifications: bool,
+    pub paint_end: bool,
     pub resize_notifications: bool,
     pub input_rejections: bool,
     pub history: usize,
@@ -101,6 +103,18 @@ impl Core {
         if !req.observe && !req.input_rejections {
             st.check_input_fence(id)?;
         }
+        Ok(self.attach_locked(&mut st, conn, id, req))
+    }
+
+    /// Register on a newly created screen while its spawn lock is still held.
+    pub(crate) fn attach_locked(
+        &self,
+        st: &mut State,
+        conn: &Arc<Conn>,
+        id: u32,
+        req: AttachRequest,
+    ) -> (u32, crate::terminals::Terminal) {
+        let asleep = st.reg.terminals.get(&id).is_some_and(|t| matches!(t.state.as_str(), "asleep" | "waking"));
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
         st.viewers.entry(id).or_default().push(Viewer {
@@ -118,21 +132,23 @@ impl Core {
             focused: false,
         });
         if !req.observe && !asleep {
-            self.apply_size(&mut st, id);
+            self.apply_size(st, id);
         }
-        let paint = first_paint(&st, id, req.history);
+        let paint = first_paint(st, id, req.history);
         st.viewers.get_mut(&id).unwrap().last_mut().unwrap().repaint_pending = false;
         conn.with(|out| {
             out.open_paused(channel);
+            out.set_loss_notifications(channel, req.loss_notifications);
+            out.set_paint_end(channel, req.paint_end);
             out.set_terminal(channel, &crate::terminals::address(id));
             if req.observe && req.resize_notifications {
                 let t = &st.reg.terminals[&id];
                 let size = [t.cols.to_le_bytes(), t.rows.to_le_bytes()].concat();
                 out.resize(channel, &size);
             }
-            out.data(channel, &paint);
+            out.paint(channel, &paint);
         });
-        Ok((channel, st.reg.terminals[&id].clone()))
+        (channel, st.reg.terminals[&id].clone())
     }
 
     /// A single runtime task owns image deadlines, including output from holder threads.
@@ -218,28 +234,30 @@ impl Core {
             t.win32_input = on;
             self.save_facts(st, [id]);
         }
-        let recovered = recovered.map(|(at, paint)| {
-            let mut paint = paint_state(st, id, paint);
-            paint.extend_from_slice(&out[at..]);
-            paint
-        });
+        let recovered = recovered.map(|(at, paint)| (paint_state(st, id, paint), at));
         let mut behind = Vec::new();
         for (index, v) in st.viewers.get_mut(&id).into_iter().flatten().enumerate().filter(|_| !scrolling) {
             if v.repaint_pending {
+                if !out.is_empty() {
+                    v.conn.with(|ob| ob.loss_before_paint(v.channel));
+                }
                 continue;
             }
-            let bytes = if v.recovering {
-                let Some(paint) = &recovered else { continue };
+            if v.recovering {
+                let Some((paint, at)) = &recovered else { continue };
                 v.recovering = false;
-                paint
+                v.conn.with(|ob| {
+                    if !ob.paint(v.channel, paint) || !ob.data(v.channel, &out[*at..]) {
+                        behind.push(index);
+                    }
+                });
             } else {
-                &out
-            };
-            v.conn.with(|ob| {
-                if !ob.data(v.channel, bytes) {
-                    behind.push(index);
-                }
-            });
+                v.conn.with(|ob| {
+                    if !ob.data(v.channel, &out) {
+                        behind.push(index);
+                    }
+                });
+            }
         }
         if !behind.is_empty() {
             let paint = first_paint(st, id, 0);
@@ -249,7 +267,7 @@ impl Core {
                 let v = &mut viewers[index];
                 v.recovering = recovering;
                 v.conn.with(|ob| {
-                    ob.data(v.channel, &paint);
+                    ob.paint(v.channel, &paint);
                 });
             }
         }
@@ -507,7 +525,7 @@ impl Core {
         let recovering = st.screens[&id].continuation().is_none();
         for v in st.viewers.get_mut(&id).into_iter().flatten().filter(|v| ready(v)) {
             v.conn.with(|out| {
-                out.data(v.channel, &paint);
+                out.paint(v.channel, &paint);
             });
             v.repaint_pending = false;
             v.recovering = recovering;

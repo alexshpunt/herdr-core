@@ -299,6 +299,10 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<InitialSize>,
+    /// Attach a viewer before the program starts (framed connections only).
+    #[arg(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach: Option<RunAttach>,
     /// The caller's colors and cell size, answering the program's display queries
     /// from its start. Omitted: Ghostty's defaults until a viewer attaches.
     #[arg(skip)]
@@ -553,6 +557,33 @@ pub struct ReadResult {
     pub why: Option<String>,
 }
 
+/// Viewer options for an atomic run and attach.
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct RunAttach {
+    #[serde(default)]
+    pub observe: bool,
+    /// Receive OUTPUT_LOST before a repaint that replaces dropped output.
+    #[serde(default)]
+    pub loss_notifications: bool,
+    /// Receive PAINT_END after each complete paint.
+    #[serde(default)]
+    pub paint_end: bool,
+    #[serde(default)]
+    pub resize_notifications: bool,
+    #[serde(default)]
+    pub input_rejections: bool,
+    #[serde(default)]
+    pub history: usize,
+    pub cols: u16,
+    pub rows: u16,
+    #[serde(default)]
+    pub display: crate::viewers::Display,
+    #[serde(default)]
+    pub resumed: bool,
+    #[serde(default)]
+    pub caller: Option<String>,
+}
+
 #[derive(clap::Args, Serialize, Deserialize, JsonSchema)]
 pub struct AttachParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
@@ -562,6 +593,14 @@ pub struct AttachParams {
     #[arg(long)]
     #[serde(default)]
     pub observe: bool,
+    /// Receive OUTPUT_LOST before a repaint that replaces dropped output.
+    #[arg(skip)]
+    #[serde(default)]
+    pub loss_notifications: bool,
+    /// Receive PAINT_END after each complete paint.
+    #[arg(skip)]
+    #[serde(default)]
+    pub paint_end: bool,
     /// Observer understands core-to-viewer RESIZE before replacement paints.
     #[arg(skip)]
     #[serde(default)]
@@ -595,6 +634,10 @@ pub struct AttachParams {
 
 #[derive(Serialize, JsonSchema)]
 pub struct AttachResult {
+    /// True if every core on this path sends OUTPUT_LOST before replacement paints.
+    pub loss_notifications: bool,
+    /// True if every core on this path sends PAINT_END after each paint.
+    pub paint_end: bool,
     /// Stream channel: first paint, then live bytes. Send keys as DATA on it;
     /// RESIZE, FOCUS, FACTS, CREDIT and CLOSE frames control it.
     pub channel: u32,
@@ -1042,6 +1085,19 @@ pub struct MachineListResult {
 
 #[derive(Serialize, JsonSchema)]
 pub struct RunResult {
+    /// True if every core on this path sends OUTPUT_LOST before replacement paints.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loss_notifications: Option<bool>,
+    /// True if every core on this path sends PAINT_END after each paint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paint_end: Option<bool>,
+    /// Attached viewer channel, present only for an attached run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic_input: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resize_notifications: Option<bool>,
     #[serde(flatten)]
     pub terminal: Public,
     /// Template runs: whether the first message went in.

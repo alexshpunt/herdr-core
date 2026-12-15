@@ -28,7 +28,7 @@ struct Stream {
 }
 
 /// A pending reply, its stream sink and whether resize support is required.
-type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>);
+type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>, bool, bool);
 
 mod address;
 mod callback;
@@ -39,9 +39,10 @@ pub use address::{called_there, localize, peer_address};
 use address::{localize_in, map_addresses};
 use callback::{CALLS_BACK, from_machine};
 use run::forward_once;
+pub use run::run_attach;
 #[cfg(test)]
 use viewers::automatic_input;
-use viewers::{RESIZE_LOST, negotiate_resize, reattach};
+use viewers::{LOSS_LOST, PAINT_END_LOST, RESIZE_LOST, negotiate_resize, reattach};
 pub use viewers::{Relayed, attach, conn_gone, exec_stream, relay_in};
 
 #[cfg(test)]
@@ -95,9 +96,25 @@ impl Line {
 
     /// A reply to one of our calls: to whoever waits for it.
     fn take_reply(&self, mut reply: Value) {
-        let Some((waiter, sink)) = reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id)) else { return };
+        let Some((waiter, sink, require_loss, require_paint_end)) =
+            reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id))
+        else {
+            return;
+        };
         if let (Some((sink, require_resize)), Some(there)) = (sink, reply["result"]["channel"].as_u64()) {
-            if require_resize && reply["result"]["resize_notifications"] != true {
+            if require_loss && reply["result"]["loss_notifications"] != true {
+                let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
+                reply = crate::rpc::response(
+                    reply["id"].clone(),
+                    Err(RpcError::new("unavailable", LOSS_LOST, "attach again")),
+                );
+            } else if require_paint_end && reply["result"]["paint_end"] != true {
+                let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
+                reply = crate::rpc::response(
+                    reply["id"].clone(),
+                    Err(RpcError::new("unavailable", PAINT_END_LOST, "attach again")),
+                );
+            } else if require_resize && reply["result"]["resize_notifications"] != true {
                 let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
                 reply = crate::rpc::response(
                     reply["id"].clone(),
@@ -140,6 +157,9 @@ impl Line {
         deadline: Duration,
     ) -> Result<Value, RpcError> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let require_loss =
+            method == "terminal.attach" && params["resumed"] == true && params["loss_notifications"] == true;
+        let require_paint_end = method == "terminal.attach" && params["resumed"] == true && params["paint_end"] == true;
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         // Too big for one frame would end the whole line: refuse just this call.
         if req.len() > wire::MAX_PAYLOAD {
@@ -161,7 +181,7 @@ impl Line {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(lost());
             }
-            pending.insert(id, (tx, sink));
+            pending.insert(id, (tx, sink, require_loss, require_paint_end));
         }
         let _asked = Asked { line: self, id };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
@@ -473,14 +493,25 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
                     conn.with(|out| out.ordered_resize(*here, &payload));
                 }
             }
+            (there, wire::OUTPUT_LOST) if payload.is_empty() => {
+                if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
+                    conn.with(|out| out.ordered_loss(*here));
+                }
+            }
+            (there, wire::PAINT_END) if payload.is_empty() => {
+                if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
+                    conn.with(|out| out.ordered_paint_end(*here));
+                }
+            }
             (there, wire::INPUT_REJECTED) => {
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
                     conn.with(|out| out.control(wire::encode(*here, wire::INPUT_REJECTED, &payload)));
                 }
             }
             (there, wire::CLOSE) => {
+                let mut st = core.lock();
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).remove(&there) {
-                    core.lock().relayed.remove(&(conn_key(&conn), here));
+                    st.relayed.remove(&(conn_key(&conn), here));
                     conn.with(|out| out.finish(here, &payload));
                 }
             }

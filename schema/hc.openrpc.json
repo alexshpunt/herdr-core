@@ -13,6 +13,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "loss_notifications": {
+            "description": "True if every core on this path sends OUTPUT_LOST before replacement paints.",
+            "type": "boolean"
+          },
+          "paint_end": {
+            "description": "True if every core on this path sends PAINT_END after each paint.",
+            "type": "boolean"
+          },
           "resize_notifications": {
             "description": "True only when the entire path sends RESIZE before replacement paints.\nFalse or absent means the observer must track size changes separately.",
             "type": "boolean"
@@ -22,6 +30,8 @@
           }
         },
         "required": [
+          "loss_notifications",
+          "paint_end",
           "channel",
           "terminal",
           "resize_notifications",
@@ -1327,6 +1337,76 @@
         ],
         "type": "object"
       },
+      "RunAttach": {
+        "description": "Viewer options for an atomic run and attach.",
+        "properties": {
+          "caller": {
+            "default": null,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cols": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "display": {
+            "$ref": "#/components/schemas/Display",
+            "default": {
+              "bg": null,
+              "cell": null,
+              "cursor": null,
+              "fg": null
+            }
+          },
+          "history": {
+            "default": 0,
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "input_rejections": {
+            "default": false,
+            "type": "boolean"
+          },
+          "loss_notifications": {
+            "default": false,
+            "description": "Receive OUTPUT_LOST before a repaint that replaces dropped output.",
+            "type": "boolean"
+          },
+          "observe": {
+            "default": false,
+            "type": "boolean"
+          },
+          "paint_end": {
+            "default": false,
+            "description": "Receive PAINT_END after each complete paint.",
+            "type": "boolean"
+          },
+          "resize_notifications": {
+            "default": false,
+            "type": "boolean"
+          },
+          "resumed": {
+            "default": false,
+            "type": "boolean"
+          },
+          "rows": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cols",
+          "rows"
+        ],
+        "type": "object"
+      },
       "RunResult": {
         "properties": {
           "address": {
@@ -1338,6 +1418,21 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "automatic_input": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "channel": {
+            "description": "Attached viewer channel, present only for an attached run.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           },
           "cols": {
             "format": "uint16",
@@ -1444,6 +1539,13 @@
             },
             "type": "object"
           },
+          "loss_notifications": {
+            "description": "True if every core on this path sends OUTPUT_LOST before replacement paints.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "name": {
             "type": [
               "string",
@@ -1459,6 +1561,13 @@
             "description": "With `wait`: its text then, like `terminal.read` (the screen, plus\nhistory unless it is a full-screen app).",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "paint_end": {
+            "description": "True if every core on this path sends PAINT_END after each paint.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -1522,6 +1631,12 @@
             "default": false,
             "description": "Whether the program ever sent a 7501 report.",
             "type": "boolean"
+          },
+          "resize_notifications": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "restartable": {
             "description": "Whether a kept terminal with a recovery command can be restarted now.",
@@ -2831,6 +2946,22 @@
               "type": "string"
             },
             "type": "array"
+          }
+        },
+        {
+          "description": "Attach a viewer before the program starts (framed connections only).",
+          "name": "attach",
+          "required": false,
+          "schema": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunAttach"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Attach a viewer before the program starts (framed connections only)."
           }
         },
         {
@@ -4272,12 +4403,32 @@
           }
         },
         {
+          "description": "Receive OUTPUT_LOST before a repaint that replaces dropped output.",
+          "name": "loss_notifications",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Receive OUTPUT_LOST before a repaint that replaces dropped output.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Watch only: never type or resize.",
           "name": "observe",
           "required": false,
           "schema": {
             "default": false,
             "description": "Watch only: never type or resize.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Receive PAINT_END after each complete paint.",
+          "name": "paint_end",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Receive PAINT_END after each complete paint.",
             "type": "boolean"
           }
         },

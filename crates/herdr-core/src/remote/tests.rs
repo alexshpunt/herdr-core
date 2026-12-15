@@ -310,6 +310,33 @@ async fn reattach_applies_missed_sizes_without_replaying_delivered_activity() {
 }
 
 #[tokio::test]
+async fn reconnect_rejects_paint_boundary_downgrade_before_mapping_stream() {
+    let (frames, mut rx) = mpsc::unbounded_channel();
+    let line = Line::new(frames, &json!({"features": ["paint_end"]}));
+    let conn = Arc::new(Conn::default());
+    conn.with(|out| out.open(7));
+    let calling = line.clone();
+    let sink = conn.clone();
+    let task = tokio::spawn(async move {
+        calling
+            .call_into(
+                "relay",
+                "terminal.attach",
+                json!({"resumed": true, "paint_end": true}),
+                Some(((sink, 7), false)),
+                Duration::from_secs(1),
+            )
+            .await
+    });
+    let request = rx.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(&request[wire::HEADER..]).unwrap();
+    line.take_reply(json!({"id": request["id"], "result": {"channel": 9, "paint_end": false}}));
+    assert!(task.await.unwrap().is_err());
+    assert!(!lock(&line.streams).contains_key(&9));
+    assert_eq!(rx.recv().await.unwrap(), wire::encode(9, wire::CLOSE, b""));
+}
+
+#[tokio::test]
 async fn reconnect_rejects_downgrade_before_mapping_fallback_data() {
     for stalled in [false, true] {
         // The immediate relay is capable, but its deeper path has downgraded.
