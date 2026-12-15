@@ -38,7 +38,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Start a program, or a template by name with its task: hc run reviewer "review src/x.rs".
-    Run(RunParams),
+    Run(Box<RunParams>),
     /// List live terminals.
     Ls {
         #[command(flatten)]
@@ -192,8 +192,8 @@ pub fn main() -> i32 {
     };
     // A template's trailing flags may include --json: parse them before choosing how to print.
     let (cmd, asked) = match cli.cmd {
-        Some(Cmd::Run(p)) => match Paths::from_env().and_then(|paths| flags_after_task(&paths, p)) {
-            Ok((p, trailing)) => (Some(Cmd::Run(p)), cli.json || trailing),
+        Some(Cmd::Run(p)) => match Paths::from_env().and_then(|paths| flags_after_task(&paths, *p)) {
+            Ok((p, trailing)) => (Some(Cmd::Run(Box::new(p))), cli.json || trailing),
             Err(err) => return fail(&err, cli.json || piped),
         },
         cmd => (cmd, cli.json),
@@ -424,7 +424,8 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = format!("sent {}: {}", r["key"].as_str().unwrap_or("?"), r["outcome"].as_str().unwrap_or("?"));
             Out { json: r, human }
         }
-        Cmd::Run(mut p) => {
+        Cmd::Run(p) => {
+            let mut p = *p;
             if p.on.is_none() {
                 p.cwd = from_here(p.cwd); // our folder means nothing on another machine
             }

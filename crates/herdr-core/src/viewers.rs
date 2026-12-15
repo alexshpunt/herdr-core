@@ -134,7 +134,7 @@ impl Core {
         if !req.observe && !asleep {
             self.apply_size(st, id);
         }
-        let paint = first_paint(&st, id, req.history);
+        let paint = first_paint(st, id, req.history);
         st.viewers.get_mut(&id).unwrap().last_mut().unwrap().repaint_pending = false;
         conn.with(|out| {
             out.open_paused(channel);
