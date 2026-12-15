@@ -33,6 +33,8 @@ pub struct Viewer {
     pub conn: Arc<Conn>,
     pub channel: u32,
     pub observe: bool,
+    observer_input: bool,
+    pub(crate) input_notifications: bool,
     pub(crate) input_rejections: bool,
     resize_notifications: bool,
     repaint_pending: bool,
@@ -62,6 +64,8 @@ fn rgb(hex: &Option<String>) -> Option<Rgb> {
 
 pub struct AttachRequest {
     pub observe: bool,
+    pub observer_input: bool,
+    pub input_notifications: bool,
     pub loss_notifications: bool,
     pub paint_end: bool,
     pub resize_notifications: bool,
@@ -100,7 +104,7 @@ impl Core {
                 format!("read what it left: hc read {}", crate::terminals::address(id)),
             ));
         }
-        if !req.observe && !req.input_rejections {
+        if (!req.observe || req.observer_input) && !req.input_rejections {
             st.check_input_fence(id)?;
         }
         Ok(self.attach_locked(&mut st, conn, id, req))
@@ -121,6 +125,8 @@ impl Core {
             conn: conn.clone(),
             channel,
             observe: req.observe,
+            observer_input: req.observe && req.observer_input,
+            input_notifications: req.input_notifications,
             input_rejections: req.input_rejections,
             resize_notifications: req.observe && req.resize_notifications,
             repaint_pending: false,
@@ -131,7 +137,7 @@ impl Core {
             answers: Default::default(),
             focused: false,
         });
-        if !req.observe && !asleep {
+        if (!req.observe || req.observer_input) && !asleep {
             self.apply_size(st, id);
         }
         let paint = first_paint(st, id, req.history);
@@ -352,8 +358,9 @@ impl Core {
 
     pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) {
         let mut st = self.lock();
-        let id = if automatic {
-            Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id)
+        let observer = Self::viewer(&mut st, conn, channel).is_some_and(|(_, v)| v.observe && v.observer_input);
+        let id = if observer || automatic {
+            Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe || v.observer_input).map(|(id, _)| id)
         } else {
             self.touch(&mut st, conn, channel, |_| {})
         };
@@ -374,6 +381,7 @@ impl Core {
                 st.reg.terminals.get_mut(&id).expect("viewer terminal").activity_ms = crate::runtime::now_ms();
             }
             let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
+            let human_forwarded = !automatic && !bytes.is_empty();
             let mut now = Vec::new();
             let mut from = 0;
             let viewer = Some((conn, channel));
@@ -386,8 +394,13 @@ impl Core {
                 from = end;
             }
             now.extend(st.gates.entry(id).or_default().viewer_from(&bytes[from..], !automatic, viewer));
-            if let Some(link) = st.link(id) {
-                link.input(id, &now);
+            let held = human_forwarded && st.gates.entry(id).or_default().note_human_input(conn, channel);
+            if let Some(link) = st.link(id)
+                && link.try_input(id, &now)
+                && human_forwarded
+                && !held
+            {
+                self.notify_input_elsewhere(&st, id, &Arc::downgrade(conn), channel);
             }
         }
     }
@@ -443,14 +456,16 @@ impl Core {
         let mut touched = Vec::new();
         for (id, vs) in st.viewers.iter_mut() {
             let mut typing_left = false;
+            let mut observing_input_left = false;
             let mut focus_left = false;
             vs.retain(|v| {
                 let leaves = Arc::ptr_eq(&v.conn, conn) && channel.is_none_or(|c| c == v.channel);
                 typing_left |= leaves && !v.observe;
+                observing_input_left |= leaves && v.observer_input;
                 focus_left |= leaves && !v.observe && v.focused;
                 !leaves
             });
-            if typing_left {
+            if typing_left || observing_input_left {
                 touched.push((*id, focus_left && !looked_at(Some(vs))));
             }
         }
@@ -471,7 +486,13 @@ impl Core {
     /// with none, the terminal runs headless.
     fn apply_size(&self, st: &mut State, id: u32) {
         let leader = st.viewers.get(&id).and_then(|vs| vs.iter().filter(|v| !v.observe).max_by_key(|v| v.active_at));
-        let (cols, rows) = leader.map_or_else(|| self.headless(), |v| v.size);
+        let observer_size = st
+            .viewers
+            .get(&id)
+            .is_some_and(|vs| vs.iter().any(|v| v.observer_input))
+            .then(|| st.reg.terminals.get(&id).and_then(|terminal| terminal.run_size))
+            .flatten();
+        let (cols, rows) = leader.map_or_else(|| observer_size.unwrap_or_else(|| self.headless()), |v| v.size);
         let display = leader.map(|v| v.display.clone());
         if !st.screens.contains_key(&id) {
             return;

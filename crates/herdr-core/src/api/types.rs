@@ -324,6 +324,10 @@ pub struct RunParams {
     #[arg(skip)]
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Replace the core environment with `env`, retaining only core-managed terminal variables.
+    #[arg(skip)]
+    #[serde(default)]
+    pub env_replace: bool,
     /// Labels, key=value (repeatable).
     #[arg(long = "label", value_name = "K=V")]
     #[serde(default, with = "label_map")]
@@ -562,6 +566,12 @@ pub struct ReadResult {
 pub struct RunAttach {
     #[serde(default)]
     pub observe: bool,
+    /// Allow an observer to type without controlling size or display.
+    #[serde(default)]
+    pub observer_input: bool,
+    /// Receive INPUT_ELSEWHERE when another viewer's human input is delivered.
+    #[serde(default)]
+    pub input_notifications: bool,
     /// Receive OUTPUT_LOST before a repaint that replaces dropped output.
     #[serde(default)]
     pub loss_notifications: bool,
@@ -589,10 +599,18 @@ pub struct AttachParams {
     /// The terminal: `t7`, a name, or `machine/t7`.
     #[arg(default_value = "", hide_default_value = true)]
     pub terminal: String,
-    /// Watch only: never type or resize.
+    /// Observe without controlling size or display; input requires observer_input.
     #[arg(long)]
     #[serde(default)]
     pub observe: bool,
+    /// Allow an observer to type without controlling size or display.
+    #[arg(skip)]
+    #[serde(default)]
+    pub observer_input: bool,
+    /// Receive INPUT_ELSEWHERE when another viewer's human input is delivered.
+    #[arg(skip)]
+    #[serde(default)]
+    pub input_notifications: bool,
     /// Receive OUTPUT_LOST before a repaint that replaces dropped output.
     #[arg(skip)]
     #[serde(default)]
@@ -634,6 +652,10 @@ pub struct AttachParams {
 
 #[derive(Serialize, JsonSchema)]
 pub struct AttachResult {
+    /// True if this observer can type without taking the size.
+    pub observer_input: bool,
+    /// True if every core on the path sends INPUT_ELSEWHERE.
+    pub input_notifications: bool,
     /// True if every core on this path sends OUTPUT_LOST before replacement paints.
     pub loss_notifications: bool,
     /// True if every core on this path sends PAINT_END after each paint.
@@ -1085,6 +1107,15 @@ pub struct MachineListResult {
 
 #[derive(Serialize, JsonSchema)]
 pub struct RunResult {
+    /// True if this attached observer can type without taking the size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observer_input: Option<bool>,
+    /// True if every core on the path sends INPUT_ELSEWHERE.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_notifications: Option<bool>,
+    /// True if the requested environment replaced the core environment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_replace: Option<bool>,
     /// True if every core on this path sends OUTPUT_LOST before replacement paints.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loss_notifications: Option<bool>,

@@ -100,6 +100,13 @@ pub(super) async fn forward_once(core: &Core, m: &Machine, method: &str, mut par
 }
 
 fn check_compatibility(line: &Line, m: &Machine, method: &str, params: &Value) -> Result<(), RpcError> {
+    if method == "terminal.run" && params["env_replace"] == true && !line.features.iter().any(|f| f == "env_replace") {
+        return Err(RpcError::new(
+            "needs_update",
+            format!("{}'s hc does not support replacing the environment", m.name),
+            format!("hc machine update {}", m.name),
+        ));
+    }
     if method == "terminal.run"
         && !params["exit_fallback"].is_null()
         && !line.features.iter().any(|f| f == crate::exit_fallback::FEATURE)
@@ -133,6 +140,7 @@ pub async fn run_attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: 
         viewers::negotiate_resize(&line, &mut params["attach"]);
         viewers::negotiate_loss(&line, &mut params["attach"]);
         viewers::negotiate_paint_end(&line, &mut params["attach"]);
+        viewers::negotiate_observer_options(&line, &mut params["attach"]);
     }
     let deadline = deadline_for(core, "terminal.run", &params);
     let here = conn.new_channel();
@@ -162,6 +170,11 @@ pub async fn run_attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: 
     let paint_end = attach["paint_end"] == true && reply["paint_end"] == true;
     reply["paint_end"] = paint_end.into();
     attach["paint_end"] = paint_end.into();
+    for feature in ["observer_input", "input_notifications"] {
+        let enabled = attach[feature] == true && reply[feature] == true;
+        reply[feature] = enabled.into();
+        attach[feature] = enabled.into();
+    }
     let automatic_input = viewers::automatic_input(&line, &reply);
     reply["automatic_input"] = automatic_input.into();
     let terminal = reply["address"].as_str().unwrap_or_default().to_owned();
@@ -207,4 +220,26 @@ pub async fn run_attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: 
         conn.outbox().set_terminal(here, address);
     }
     Ok(reply)
+}
+
+#[cfg(test)]
+mod env_replace_tests {
+    use super::*;
+
+    #[test]
+    fn remote_run_refuses_older_core_before_sending_the_request() {
+        let (frames, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let line = Line::new(frames, &json!({"features": ["run_attach"]}));
+        let machine: Machine = serde_json::from_value(json!({
+            "name": "away", "target": "away", "id": "away", "host": "away", "version": "test", "session": null
+        }))
+        .unwrap();
+        let params = json!({"argv": ["program"], "env_replace": true});
+        assert_eq!(check_compatibility(&line, &machine, "terminal.run", &params).unwrap_err().kind, "needs_update");
+        assert!(rx.try_recv().is_err());
+        assert!(check_compatibility(&line, &machine, "terminal.run", &json!({"argv": ["program"]})).is_ok());
+        let (frames, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let upgraded = Line::new(frames, &json!({"features": ["run_attach", "env_replace"]}));
+        assert!(check_compatibility(&upgraded, &machine, "terminal.run", &params).is_ok());
+    }
 }

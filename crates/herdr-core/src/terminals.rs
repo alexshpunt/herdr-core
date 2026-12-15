@@ -72,6 +72,9 @@ pub struct Terminal {
     /// Only caller overrides, never the inherited core environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub restart_env: BTreeMap<String, String>,
+    /// Preserve replacement of the core environment when this terminal recovers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart_env_replace: bool,
     #[serde(default)]
     pub restart_after_ms: u64,
     #[serde(default)]
@@ -123,6 +126,10 @@ pub struct Terminal {
     pub screen: String,
     pub cols: u16,
     pub rows: u16,
+    /// Grid requested when this terminal was created, retained across core restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub(crate) run_size: Option<(u16, u16)>,
     /// Which terminal the program believes it runs in (TERM_PROGRAM and
     /// version), fixed at start; XTVERSION answers with it.
     #[serde(default)]
@@ -385,6 +392,7 @@ impl Registry {
                 input_fence: None,
                 last_cwd: None,
                 restart_env: BTreeMap::new(),
+                restart_env_replace: false,
                 restart_after_ms: 0,
                 restart_delay_ms: 0,
                 program_started_ms: None,
@@ -407,6 +415,7 @@ impl Registry {
                 screen: "exact".into(),
                 cols: new.cols,
                 rows: new.rows,
+                run_size: Some((new.cols, new.rows)),
                 identity: new.identity,
                 status: None,
                 status_ms: None,
@@ -576,6 +585,8 @@ const PRIVATE: &[&str] = &[
     "afar",
     "last_cwd",
     "restart_env",
+    "restart_env_replace",
+    "run_size",
     "restart_after_ms",
     "restart_delay_ms",
     "program_started_ms",
@@ -658,6 +669,35 @@ mod tests {
 
     fn new(name: Option<&str>) -> NewTerminal {
         NewTerminal { name: name.map(Into::into), argv: vec!["true".into()], cwd: "/".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn replacement_environment_policy_survives_storage_but_is_not_public() {
+        let mut registry = Registry::default();
+        let id = registry.create(new(None), 0).unwrap();
+        let terminal = registry.terminals.get_mut(&id).unwrap();
+        terminal.restart_env_replace = true;
+        terminal.restart_env.insert("CUSTOM".into(), "value".into());
+        let saved = serde_json::to_value(&*terminal).unwrap();
+        let restored: Terminal = serde_json::from_value(saved).unwrap();
+        assert!(restored.restart_env_replace);
+        assert_eq!(restored.restart_env["CUSTOM"], "value");
+        let public = serde_json::to_value(Public(restored)).unwrap();
+        assert!(public.get("restart_env_replace").is_none());
+        assert!(public.get("restart_env").is_none());
+    }
+
+    #[test]
+    fn run_grid_is_persisted_private_and_optional_in_old_records() {
+        let mut registry = Registry::default();
+        let id = registry.create(NewTerminal { cols: 73, rows: 19, ..new(None) }, 0).unwrap();
+        let saved = serde_json::to_value(&registry.terminals[&id]).unwrap();
+        let restored: Terminal = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(restored.run_size, Some((73, 19)));
+        assert!(serde_json::to_value(Public(restored)).unwrap().get("run_size").is_none());
+        let mut old = saved;
+        old.as_object_mut().unwrap().remove("run_size");
+        assert_eq!(serde_json::from_value::<Terminal>(old).unwrap().run_size, None);
     }
 
     #[test]

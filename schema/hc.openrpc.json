@@ -13,8 +13,16 @@
             "minimum": 0,
             "type": "integer"
           },
+          "input_notifications": {
+            "description": "True if every core on the path sends INPUT_ELSEWHERE.",
+            "type": "boolean"
+          },
           "loss_notifications": {
             "description": "True if every core on this path sends OUTPUT_LOST before replacement paints.",
+            "type": "boolean"
+          },
+          "observer_input": {
+            "description": "True if this observer can type without taking the size.",
             "type": "boolean"
           },
           "paint_end": {
@@ -30,6 +38,8 @@
           }
         },
         "required": [
+          "observer_input",
+          "input_notifications",
           "loss_notifications",
           "paint_end",
           "channel",
@@ -1368,6 +1378,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "input_notifications": {
+            "default": false,
+            "description": "Receive INPUT_ELSEWHERE when another viewer's human input is delivered.",
+            "type": "boolean"
+          },
           "input_rejections": {
             "default": false,
             "type": "boolean"
@@ -1379,6 +1394,11 @@
           },
           "observe": {
             "default": false,
+            "type": "boolean"
+          },
+          "observer_input": {
+            "default": false,
+            "description": "Allow an observer to type without controlling size or display.",
             "type": "boolean"
           },
           "paint_end": {
@@ -1459,6 +1479,13 @@
             "minimum": 0,
             "type": "integer"
           },
+          "env_replace": {
+            "description": "True if the requested environment replaced the core environment.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "exit_code": {
             "format": "int32",
             "type": [
@@ -1528,6 +1555,13 @@
             "description": "Which terminal the program believes it runs in (TERM_PROGRAM and\nversion), fixed at start; XTVERSION answers with it.",
             "type": "string"
           },
+          "input_notifications": {
+            "description": "True if every core on the path sends INPUT_ELSEWHERE.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "keep": {
             "default": false,
             "description": "Recover a lost terminal in place using its OSC 7577 resume command or a shell. Ordinary exits and kills are final.",
@@ -1556,6 +1590,13 @@
             "default": false,
             "description": "Its parent gets notes about it (see `--no-notify`).",
             "type": "boolean"
+          },
+          "observer_input": {
+            "description": "True if this attached observer can type without taking the size.",
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "output": {
             "description": "With `wait`: its text then, like `terminal.read` (the screen, plus\nhistory unless it is a full-screen app).",
@@ -3028,6 +3069,16 @@
           }
         },
         {
+          "description": "Replace the core environment with `env`, retaining only core-managed terminal variables.",
+          "name": "env_replace",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Replace the core environment with `env`, retaining only core-managed terminal variables.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Linux only (needs `keep`): start this shell on the same PTY when the root exits unexpectedly.",
           "name": "exit_fallback",
           "required": false,
@@ -4393,6 +4444,16 @@
           }
         },
         {
+          "description": "Receive INPUT_ELSEWHERE when another viewer's human input is delivered.",
+          "name": "input_notifications",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Receive INPUT_ELSEWHERE when another viewer's human input is delivered.",
+            "type": "boolean"
+          }
+        },
+        {
           "description": "Writable viewer can show INPUT_REJECTED if an in-place switch wins the input race.",
           "name": "input_rejections",
           "required": false,
@@ -4413,12 +4474,22 @@
           }
         },
         {
-          "description": "Watch only: never type or resize.",
+          "description": "Observe without controlling size or display; input requires observer_input.",
           "name": "observe",
           "required": false,
           "schema": {
             "default": false,
-            "description": "Watch only: never type or resize.",
+            "description": "Observe without controlling size or display; input requires observer_input.",
+            "type": "boolean"
+          }
+        },
+        {
+          "description": "Allow an observer to type without controlling size or display.",
+          "name": "observer_input",
+          "required": false,
+          "schema": {
+            "default": false,
+            "description": "Allow an observer to type without controlling size or display.",
             "type": "boolean"
           }
         },

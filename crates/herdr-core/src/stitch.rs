@@ -289,10 +289,7 @@ impl Core {
         if !st.stitching.remove(&id) {
             return None;
         }
-        let held = st.gates.entry(id).or_default().set_busy(false);
-        if let Some(link) = st.link(id) {
-            link.input(id, &held);
-        }
+        let no_held_input = self.release_held_input(&mut st, id, &[]);
         if st.screens.contains_key(&id) {
             let paint = crate::viewers::first_paint(&st, id, 0);
             let recovering = st.screens[&id].continuation().is_none();
@@ -305,7 +302,7 @@ impl Core {
         }
         let capture = result?;
         let answer = capture.answer(lines);
-        if held.is_empty() {
+        if no_held_input {
             let seq = st.output_seq.get(&id).copied().unwrap_or(0);
             st.stitched.insert(id, (seq, capture));
         }

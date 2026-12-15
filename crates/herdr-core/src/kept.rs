@@ -170,13 +170,13 @@ impl Core {
         let Some(holder) = st.current() else { return Launched::Nothing };
         let instance = holder.instance.clone();
         let t = st.reg.terminals.get_mut(&id).expect("pending");
-        // The new core's environment, then what the launcher sent, then the record's own: the record wins.
+        // The record's own overrides win over what the launcher sent.
         let mut overrides = t.restart_env.clone();
         let recovery = t.recovery.clone();
         if let Some(r) = &recovery {
             overrides.extend(r.env.clone());
         }
-        let env = crate::api::child_env(pass.base_env.clone(), overrides);
+        let env = crate::api::child_env_with_policy(pass.base_env.clone(), overrides, t.restart_env_replace);
         t.identity = crate::api::terminal_identity(&env);
         let cwd = recovery
             .as_ref()

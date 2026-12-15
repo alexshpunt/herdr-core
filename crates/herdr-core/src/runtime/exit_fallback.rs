@@ -133,6 +133,7 @@ impl Core {
         t.activity_ms = now_ms();
         t.recovering = false;
         t.restart_env.clear();
+        t.restart_env_replace = false;
         t.foreground = None;
         t.reported = false;
         t.first_task_turn = None;

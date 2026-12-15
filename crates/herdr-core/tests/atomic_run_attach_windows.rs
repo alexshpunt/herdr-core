@@ -30,6 +30,20 @@ impl Session {
             .env_remove("SSH_TTY");
         cmd
     }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let out = self.command().arg("--json").args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    fn wait_until(&self, description: &str, mut check: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !check() {
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for {description}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
 
 impl Drop for Session {
@@ -55,6 +69,22 @@ fn immediate_runs_deliver_the_initial_paint_output_and_close() {
     std::fs::create_dir_all(&root).unwrap();
     let s = Session { root, name };
     assert!(s.command().args(["server", "start"]).status().unwrap().success());
+    let agent = s.root.join("parent.ps1");
+    std::fs::write(
+        &agent,
+        r#"$e = [char]27
+[Console]::Out.Write("$e]7501;state=idle$e\"); [Console]::Out.Flush()
+while ($true) { $line = [Console]::In.ReadLine(); [Console]::Out.WriteLine("parent-got:$line") }
+"#,
+    )
+    .unwrap();
+    let agent_path = agent.to_str().unwrap();
+    let parent = s.json(&["run", "--bg", "powershell", "-NoProfile", "-File", agent_path])["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.wait_until("parent ready", || s.json(&["get", &parent])["status"]["state"] == "idle");
+    let parent_for_worker = parent.clone();
     let mut child = s.command().arg("connect").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
@@ -67,17 +97,25 @@ fn immediate_runs_deliver_the_initial_paint_output_and_close() {
             output.read_line(&mut hello).unwrap();
             let hello: Value = serde_json::from_str(&hello).unwrap();
             assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("run_attach")), "{hello}");
+            let mut quiet = String::new();
             for id in 1..=100 {
                 let marker = format!("atomic-start-{id:03}");
                 let command = format!("echo {marker} & exit /b 7");
-                let req = json!({"jsonrpc":"2.0", "id":id, "method":"terminal.run", "params":{
+                let mut req = json!({"jsonrpc":"2.0", "id":id, "method":"terminal.run", "params":{
                     "argv":["cmd.exe", "/d", "/c", command], "attach":{"cols":80, "rows":24, "paint_end":true}
                 }});
+                if id == 1 {
+                    req["params"]["parent"] = json!(parent_for_worker);
+                    req["params"]["no_notify"] = json!(true);
+                }
                 input.write_all(&wire::encode(0, wire::DATA, req.to_string().as_bytes())).unwrap();
                 let (ch, kind, payload) = frame(&mut output);
                 assert_eq!((ch, kind), (0, wire::DATA), "stream frame arrived before reply");
                 let reply: Value = serde_json::from_slice(&payload).unwrap();
                 assert_eq!(reply["id"], id, "{reply}");
+                if id == 1 {
+                    quiet = reply["result"]["address"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned();
+                }
                 assert_eq!(reply["result"]["paint_end"], true, "{reply}");
                 let channel = reply["result"]["channel"].as_u64().unwrap_or_else(|| panic!("{reply}")) as u32;
                 assert_ne!(channel, 0);
@@ -119,6 +157,7 @@ fn immediate_runs_deliver_the_initial_paint_output_and_close() {
                     }
                 }
             }
+            quiet
         });
         tx.send(result).ok();
     });
@@ -126,9 +165,23 @@ fn immediate_runs_deliver_the_initial_paint_output_and_close() {
     let _ = child.kill();
     let _ = child.wait();
     worker.join().unwrap();
-    match result {
-        Ok(Ok(())) => {}
+    let quiet = match result {
+        Ok(Ok(quiet)) => quiet,
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
         Err(_) => panic!("timed out waiting for framed atomic runs"),
-    }
+    };
+    assert_eq!(s.json(&["get", &quiet])["parent"], parent);
+    // The later, normally notifying child is a positive barrier for the notes queue.
+    let control = s.json(&["run", "--bg", "--parent", &parent, "cmd.exe", "/d", "/c", "exit /b 0"])["address"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read_parent = || {
+        let out = s.command().args(["read", &parent]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    s.wait_until("control exit note", || read_parent().contains(&format!("<hc>{control} exited")));
+    let screen = read_parent();
+    assert!(!screen.contains(&format!("<hc>{quiet} ")), "quiet child notified parent: {screen}");
 }

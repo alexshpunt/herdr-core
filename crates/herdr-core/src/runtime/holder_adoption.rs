@@ -53,11 +53,7 @@ impl Core {
             }
             let replies = st.reg.replies.remove(&id).unwrap_or_default();
             if handover {
-                let mut held = st.gates.entry(id).or_default().set_busy(false);
-                held.extend(replies);
-                if let Some(link) = st.link(id) {
-                    link.input(id, &held);
-                }
+                self.release_held_input(st, id, &replies);
             }
             let tail = tails.remove(&id).unwrap_or_default();
             if let Some(resume) = &mut st.reg.terminals.get_mut(&id).expect("adopted").resume {

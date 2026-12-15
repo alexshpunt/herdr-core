@@ -25,6 +25,8 @@ pub const AUTOMATIC_INPUT: u8 = 6;
 pub const INPUT_REJECTED: u8 = 7;
 /// Core → viewer: output was replaced by a repaint; empty payload.
 pub const OUTPUT_LOST: u8 = 8;
+/// Core → viewer: another viewer's human input was delivered; empty payload.
+pub const INPUT_ELSEWHERE: u8 = 9;
 /// Core → viewer: the preceding paint is complete; empty payload.
 pub const PAINT_END: u8 = 10;
 
@@ -192,7 +194,11 @@ impl Stream {
     /// A completed paint still needs its boundary even when later output is replaced.
     fn preserve_completed_paints(&mut self) {
         let complete = self.markers.iter().take_while(|(at, kind, _)| *at == 0 && *kind == PAINT_END).count();
+        let pending_input = self.markers.iter().any(|(_, kind, _)| *kind == INPUT_ELSEWHERE);
         self.markers.truncate(complete);
+        if pending_input {
+            self.markers.push_back((0, INPUT_ELSEWHERE, Vec::new()));
+        }
     }
 }
 
@@ -348,14 +354,27 @@ impl Outbox {
             && s.loss_notifications
             && !s.markers.iter().any(|(at, kind, _)| *at == 0 && *kind == OUTPUT_LOST)
         {
+            // A later unsent loss is subsumed by this earlier replacement.
+            s.markers.retain(|(_, kind, _)| *kind != OUTPUT_LOST);
             let completed = s.markers.iter().take_while(|(at, kind, _)| *at == 0 && *kind == PAINT_END).count();
             s.markers.insert(completed, (0, OUTPUT_LOST, Vec::new()));
         }
     }
 
+    /// Queue another viewer's input notification in stream order.
+    pub(crate) fn ordered_input_elsewhere(&mut self, channel: u32) {
+        if let Some(s) = self.streams.get_mut(&channel)
+            && !s.markers.iter().any(|(_, kind, _)| *kind == INPUT_ELSEWHERE)
+        {
+            s.markers.push_back((s.pending.len(), INPUT_ELSEWHERE, Vec::new()));
+        }
+    }
+
     /// Relay an ordered loss marker without overtaking already queued DATA.
     pub(crate) fn ordered_loss(&mut self, channel: u32) {
-        if let Some(s) = self.streams.get_mut(&channel) {
+        if let Some(s) = self.streams.get_mut(&channel)
+            && !s.markers.iter().any(|(_, kind, _)| *kind == OUTPUT_LOST)
+        {
             s.markers.push_back((s.pending.len(), OUTPUT_LOST, Vec::new()));
         }
     }
@@ -475,7 +494,9 @@ impl Outbox {
             .filter(|(_, s)| {
                 !s.paused
                     && ((s.credit > 0 && !s.pending.is_empty())
-                        || s.markers.front().is_some_and(|(at, kind, _)| *at == 0 && *kind == PAINT_END)
+                        || s.markers
+                            .front()
+                            .is_some_and(|(at, kind, _)| *at == 0 && (*kind == PAINT_END || *kind == INPUT_ELSEWHERE))
                         || (s.ending.is_some()
                             && s.pending.is_empty()
                             && s.markers.front().is_some_and(|(at, _, _)| *at == 0)))
@@ -578,6 +599,32 @@ mod tests {
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"repaint");
         assert_eq!(out.next_frame().unwrap()[4], PAINT_END);
         assert_eq!(&out.next_frame().unwrap()[HEADER..], b"live");
+        assert!(out.next_frame().is_none());
+    }
+
+    #[test]
+    fn input_notifications_coalesce_survive_repaint_and_need_no_credit() {
+        let mut out = Outbox::default();
+        out.open(1);
+        out.set_loss_notifications(1, true);
+        out.data(1, &vec![b'x'; WINDOW]);
+        while out.next_frame().is_some() {}
+        out.data(1, b"dropped");
+        for _ in 0..100 {
+            out.ordered_input_elsewhere(1);
+            out.ordered_loss(1);
+        }
+        out.resize(1, &[80, 0, 24, 0]);
+        out.data(1, b"paint");
+        out.ordered_input_elsewhere(1);
+        let event = out.next_frame().unwrap();
+        assert_eq!((event[4], event.len()), (INPUT_ELSEWHERE, HEADER));
+        // The replacement paint waits for credit, but the one input event does not.
+        assert!(out.next_frame().is_none());
+        out.credit(1, 100);
+        assert_eq!(out.next_frame().unwrap()[4], OUTPUT_LOST);
+        assert_eq!(out.next_frame().unwrap()[4], RESIZE);
+        assert_eq!(&out.next_frame().unwrap()[HEADER..], b"paint");
         assert!(out.next_frame().is_none());
     }
 

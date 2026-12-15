@@ -168,9 +168,12 @@ impl Link {
     }
 
     pub fn input(&self, id: u32, bytes: &[u8]) {
-        if !bytes.is_empty() {
-            self.send(&proto::frame(proto::INPUT, id, bytes));
-        }
+        self.try_input(id, bytes);
+    }
+
+    /// True only when a nonempty input frame was queued for the holder.
+    pub(crate) fn try_input(&self, id: u32, bytes: &[u8]) -> bool {
+        !bytes.is_empty() && self.writer.send(proto::frame(proto::INPUT, id, bytes)).is_ok()
     }
 }
 

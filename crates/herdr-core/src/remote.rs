@@ -28,7 +28,7 @@ struct Stream {
 }
 
 /// A pending reply, its stream sink and whether resize support is required.
-type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>, bool, bool);
+type Waiting = (oneshot::Sender<Value>, Option<(Sink, bool)>, bool, bool, bool, bool);
 
 mod address;
 mod callback;
@@ -42,7 +42,7 @@ use run::forward_once;
 pub use run::run_attach;
 #[cfg(test)]
 use viewers::automatic_input;
-use viewers::{LOSS_LOST, PAINT_END_LOST, RESIZE_LOST, negotiate_resize, reattach};
+use viewers::{INPUT_LOST, LOSS_LOST, OBSERVER_INPUT_LOST, PAINT_END_LOST, RESIZE_LOST, negotiate_resize, reattach};
 pub use viewers::{Relayed, attach, conn_gone, exec_stream, relay_in};
 
 #[cfg(test)]
@@ -96,7 +96,7 @@ impl Line {
 
     /// A reply to one of our calls: to whoever waits for it.
     fn take_reply(&self, mut reply: Value) {
-        let Some((waiter, sink, require_loss, require_paint_end)) =
+        let Some((waiter, sink, require_loss, require_paint_end, require_observer_input, require_input_notifications)) =
             reply["id"].as_u64().and_then(|id| lock(&self.pending).remove(&id))
         else {
             return;
@@ -113,6 +113,18 @@ impl Line {
                 reply = crate::rpc::response(
                     reply["id"].clone(),
                     Err(RpcError::new("unavailable", PAINT_END_LOST, "attach again")),
+                );
+            } else if require_observer_input && reply["result"]["observer_input"] != true {
+                let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
+                reply = crate::rpc::response(
+                    reply["id"].clone(),
+                    Err(RpcError::new("unavailable", OBSERVER_INPUT_LOST, "attach again")),
+                );
+            } else if require_input_notifications && reply["result"]["input_notifications"] != true {
+                let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
+                reply = crate::rpc::response(
+                    reply["id"].clone(),
+                    Err(RpcError::new("unavailable", INPUT_LOST, "attach again")),
                 );
             } else if require_resize && reply["result"]["resize_notifications"] != true {
                 let _ = self.frames.send(wire::encode(there as u32, wire::CLOSE, b""));
@@ -160,6 +172,10 @@ impl Line {
         let require_loss =
             method == "terminal.attach" && params["resumed"] == true && params["loss_notifications"] == true;
         let require_paint_end = method == "terminal.attach" && params["resumed"] == true && params["paint_end"] == true;
+        let require_observer_input =
+            method == "terminal.attach" && params["resumed"] == true && params["observer_input"] == true;
+        let require_input_notifications =
+            method == "terminal.attach" && params["resumed"] == true && params["input_notifications"] == true;
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
         // Too big for one frame would end the whole line: refuse just this call.
         if req.len() > wire::MAX_PAYLOAD {
@@ -181,7 +197,10 @@ impl Line {
             if self.closed.load(Ordering::Relaxed) {
                 return Err(lost());
             }
-            pending.insert(id, (tx, sink, require_loss, require_paint_end));
+            pending.insert(
+                id,
+                (tx, sink, require_loss, require_paint_end, require_observer_input, require_input_notifications),
+            );
         }
         let _asked = Asked { line: self, id };
         self.frames.send(wire::encode(0, wire::DATA, req.as_bytes())).map_err(|_| lost())?;
@@ -496,6 +515,11 @@ async fn hold(core: &Arc<Core>, m: &Machine, mut d: crate::machines::Dialed) {
             (there, wire::OUTPUT_LOST) if payload.is_empty() => {
                 if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
                     conn.with(|out| out.ordered_loss(*here));
+                }
+            }
+            (there, wire::INPUT_ELSEWHERE) if payload.is_empty() => {
+                if let Some(Stream { sink: (conn, here), .. }) = lock(&line.streams).get(&there) {
+                    conn.with(|out| out.ordered_input_elsewhere(*here));
                 }
             }
             (there, wire::PAINT_END) if payload.is_empty() => {

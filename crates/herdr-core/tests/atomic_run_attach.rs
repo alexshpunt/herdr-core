@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// The reply must precede every frame on the new channel. In particular, even
 /// a program which exits immediately must not beat its viewer to the PTY.
-fn quick_run(conn: &mut Framed, on: Option<&str>, n: usize, observer: bool) {
+fn quick_run(conn: &mut Framed, on: Option<&str>, n: usize, observer: bool, parent: Option<&str>) -> String {
     let marker = format!("atomic-start-{n:03}");
     let command = format!("printf '{marker}\\n'; exit 7");
     let mut params = json!({
@@ -21,7 +21,12 @@ fn quick_run(conn: &mut Framed, on: Option<&str>, n: usize, observer: bool) {
     if let Some(on) = on {
         params["on"] = json!(on);
     }
+    if let Some(parent) = parent {
+        params["parent"] = json!(parent);
+        params["no_notify"] = json!(true);
+    }
     let reply = conn.call("terminal.run", params);
+    let address = reply["result"]["address"].as_str().unwrap_or_else(|| panic!("{reply}")).to_owned();
     assert_eq!(reply["result"]["paint_end"], true, "{reply}");
     let channel = reply["result"]["channel"].as_u64().unwrap_or_else(|| panic!("{reply}")) as u32;
     assert_ne!(channel, 0, "{reply}");
@@ -71,6 +76,7 @@ fn quick_run(conn: &mut Framed, on: Option<&str>, n: usize, observer: bool) {
             _ => panic!("unexpected frame kind {kind}"),
         }
     }
+    address
 }
 
 #[test]
@@ -81,7 +87,7 @@ fn one_hundred_immediate_local_runs_keep_paint_output_and_close_in_order() {
     assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("run_attach")), "{hello}");
     let mut conn = Framed::open(&s);
     for n in 0..100 {
-        quick_run(&mut conn, None, n, false);
+        quick_run(&mut conn, None, n, false, None);
     }
 }
 
@@ -89,7 +95,26 @@ fn one_hundred_immediate_local_runs_keep_paint_output_and_close_in_order() {
 fn observer_initial_resize_precedes_paint_end_and_program_output() {
     let session = Session::new();
     let mut conn = Framed::open(&session);
-    quick_run(&mut conn, None, 0, true);
+    quick_run(&mut conn, None, 0, true, None);
+}
+
+#[test]
+fn quiet_attached_child_exits_without_notifying_parent() {
+    let mut s = Session::new();
+    s.env.push(("HC_QUIET_MS".into(), "300".into()));
+    let script = common::script(&s, "stty -echo; r state=idle; while read -r l; do echo \"parent-got:$l\"; done");
+    let p = s.json(&["run", "--bg", "sh", "-c", &script])["address"].as_str().unwrap().to_owned();
+    common::wait_until("parent ready", || common::get(&s, &p)["status"]["state"] == "idle");
+    let mut conn = Framed::open(&s);
+    let quiet = quick_run(&mut conn, None, 0, false, Some(&p));
+    assert_eq!(common::get(&s, &quiet)["parent"], p);
+    // A normally notifying child is a positive barrier: Core processed the
+    // quiet exit and its notes queue delivered the later exit to this parent.
+    let control =
+        s.json(&["run", "--bg", "--parent", &p, "sh", "-c", "exit 0"])["address"].as_str().unwrap().to_owned();
+    common::wait_until("control exit note", || common::text(&s, &p).contains(&format!("<hc>{control} exited")));
+    let screen = common::text(&s, &p);
+    assert!(!screen.contains(&format!("<hc>{quiet} ")), "quiet child notified parent: {screen}");
 }
 
 #[test]
@@ -100,7 +125,7 @@ fn immediate_remote_runs_keep_paint_output_and_close_in_order() {
     local.json(&["machine", "add", "rohan"]);
     let mut conn = Framed::open(&local);
     for n in 0..10 {
-        quick_run(&mut conn, Some("rohan"), n, false);
+        quick_run(&mut conn, Some("rohan"), n, false, None);
     }
 }
 
