@@ -280,10 +280,12 @@ async fn connection(core: Arc<Core>, read: platform::AsyncRead, mut write: Write
             Ok(())
         }
     };
+    // Mark gone before removing viewers, so an in-flight call cannot register
+    // a viewer after connection cleanup has passed it.
+    conn.gone.store(true, std::sync::atomic::Ordering::SeqCst);
     core.detach(&conn, None);
     crate::remote::conn_gone(&core, &conn);
     crate::remote::peer_left(&core, &conn);
-    conn.gone.store(true, std::sync::atomic::Ordering::SeqCst);
     crate::exec_stream::conn_gone(&conn);
     let key = crate::remote::conn_key(&conn);
     crate::api::forget_puts(&mut core.lock(), |t| t.conn == key);
@@ -590,6 +592,18 @@ async fn handle(
                 "send hello with framed: true first, or use `hc attach`",
             )),
         },
+        Ok(Some((crate::remote::To::Machine(machine), params)))
+            if method == "terminal.run" && !params["attach"].is_null() =>
+        {
+            match conn {
+                Some(conn) => crate::remote::run_attach(core, conn, &machine, params).await,
+                None => Err(RpcError::new(
+                    "needs_framed",
+                    "attached run needs a framed connection",
+                    "send hello with framed: true first",
+                )),
+            }
+        }
         Ok(Some((crate::remote::To::Machine(machine), params))) if method == "machine.exec_stream" => match conn {
             Some(conn) => crate::remote::exec_stream(core, conn, &machine, params).await,
             None => Err(RpcError::new(

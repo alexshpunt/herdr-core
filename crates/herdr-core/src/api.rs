@@ -18,6 +18,9 @@ pub const GENERATION: u32 = 1;
 pub const FEATURES: &[&str] = &[
     "framed",
     "attach",
+    "run_attach",
+    "loss_notifications",
+    "paint_end",
     "events",
     "status",
     "shell",
@@ -614,6 +617,8 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     }
     let req = crate::viewers::AttachRequest {
         observe: p.observe,
+        loss_notifications: p.loss_notifications,
+        paint_end: p.paint_end,
         resize_notifications: p.resize_notifications,
         input_rejections: p.input_rejections,
         history: p.history,
@@ -624,6 +629,8 @@ async fn terminal_attach(core: Ctx<'_>, p: AttachParams) -> Result<AttachResult,
     let (channel, terminal) = core.attach(conn, id, req)?;
     Ok(AttachResult {
         channel,
+        loss_notifications: p.loss_notifications,
+        paint_end: p.paint_end,
         automatic_input: !matches!(terminal.state.as_str(), "asleep" | "waking"),
         terminal: Public(terminal),
         resize_notifications: p.observe && p.resize_notifications,

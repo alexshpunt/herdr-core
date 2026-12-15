@@ -25,6 +25,8 @@ pub(super) const STREAM_LOST: &str = r#"{"code":null,"signal":null,"stderr":"","
 
 /// Why an opted-in stream was refused: a hop on the way lost resize support.
 pub(super) const RESIZE_LOST: &str = "resize notifications lost";
+pub(super) const LOSS_LOST: &str = "loss notifications lost";
+pub(super) const PAINT_END_LOST: &str = "paint end notifications lost";
 
 /// Viewers left waiting by a dropped line to `m` get their terminal back.
 pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
@@ -44,10 +46,24 @@ pub(super) async fn reattach(core: Arc<Core>, m: Machine, line: Arc<Line>) {
         params["history"] = 0.into();
         params["resumed"] = true.into();
         negotiate_resize(&line, &mut params);
+        {
+            let mut st = core.lock();
+            if !st.relayed.get(&key).is_some_and(|v| Arc::ptr_eq(&v.line, &r.line)) {
+                continue;
+            }
+            if (r.params["loss_notifications"] == true && !supports_loss(&line))
+                || (r.params["paint_end"] == true && !supports_paint_end(&line))
+            {
+                st.relayed.remove(&key);
+                r.conn.with(|out| out.close(here, b""));
+                continue;
+            }
+            r.conn.with(|out| out.prepare_reattach(here));
+        }
         let deadline = deadline_for(&core, "terminal.attach", &params);
         let sink = ((r.conn.clone(), here), r.params["resize_notifications"] == true);
         let reply = line.call_into(&m.name, "terminal.attach", params, Some(sink), deadline).await;
-        let lost_resize = matches!(&reply, Err(e) if e.message == RESIZE_LOST);
+        let lost_resize = matches!(&reply, Err(e) if e.message == RESIZE_LOST || e.message == LOSS_LOST || e.message == PAINT_END_LOST);
         let mut st = core.lock();
         // Gone meanwhile (the viewer detached): nothing to resume.
         let Some(current) = st.relayed.get(&key).filter(|v| Arc::ptr_eq(&v.line, &r.line)) else {
@@ -129,6 +145,26 @@ pub(super) fn automatic_input(line: &Line, reply: &Value) -> bool {
     line.features.iter().any(|f| f == "automatic_input") && reply["automatic_input"] == true
 }
 
+pub(super) fn supports_loss(line: &Line) -> bool {
+    line.features.iter().any(|f| f == "loss_notifications")
+}
+
+pub(super) fn negotiate_loss(line: &Line, params: &mut Value) {
+    if params["loss_notifications"] == true && !supports_loss(line) {
+        params["loss_notifications"] = false.into();
+    }
+}
+
+pub(super) fn supports_paint_end(line: &Line) -> bool {
+    line.features.iter().any(|f| f == "paint_end")
+}
+
+pub(super) fn negotiate_paint_end(line: &Line, params: &mut Value) {
+    if params["paint_end"] == true && !supports_paint_end(line) {
+        params["paint_end"] = false.into();
+    }
+}
+
 pub(super) fn negotiate_resize(line: &Line, params: &mut Value) {
     if params["resize_notifications"] == true && !line.features.iter().any(|f| f == "resize_notifications") {
         params["resize_notifications"] = false.into();
@@ -140,6 +176,8 @@ pub(super) fn negotiate_resize(line: &Line, params: &mut Value) {
 pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Value) -> Result<Value, RpcError> {
     let line = line(core, m).await?;
     negotiate_resize(&line, &mut params);
+    negotiate_loss(&line, &mut params);
+    negotiate_paint_end(&line, &mut params);
     let here = conn.new_channel();
     conn.with(|out| out.open_paused(here));
     let deadline = deadline_for(core, "terminal.attach", &params);
@@ -154,6 +192,12 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 && r["resize_notifications"] == true;
             r["resize_notifications"] = enabled.into();
             params["resize_notifications"] = enabled.into();
+            let loss_notifications = params["loss_notifications"] == true && r["loss_notifications"] == true;
+            r["loss_notifications"] = loss_notifications.into();
+            params["loss_notifications"] = loss_notifications.into();
+            let paint_end = params["paint_end"] == true && r["paint_end"] == true;
+            r["paint_end"] = paint_end.into();
+            params["paint_end"] = paint_end.into();
             let automatic_input = automatic_input(&line, &r);
             r["automatic_input"] = automatic_input.into();
             let viewer = Relayed {
@@ -172,7 +216,10 @@ pub async fn attach(core: &Core, conn: &Arc<Conn>, m: &Machine, mut params: Valu
                 size_pending: false,
                 exec_stream: false,
             };
-            conn.outbox().set_relayed(here, true);
+            conn.with(|out| {
+                out.set_relayed(here, true);
+                out.set_loss_notifications(here, loss_notifications);
+            });
             core.lock().relayed.insert((conn_key(conn), here), viewer);
             r["channel"] = here.into();
             let reply = localize(core, &m.name, &[], r);
@@ -265,7 +312,13 @@ pub fn relay_in(core: &Core, conn: &Arc<Conn>, here: u32, kind: u8, payload: &[u
     }
     // Read here: our stream to the viewer may send more, and so may the one there to us.
     if kind == wire::CREDIT && payload.len() == 4 {
-        conn.with(|out| out.credit(here, u32::from_le_bytes(payload.try_into().unwrap()) as usize));
+        let bytes = u32::from_le_bytes(payload.try_into().unwrap()) as usize;
+        let accepted = conn.outbox().relay_credit(here, bytes);
+        if accepted != 0 {
+            conn.wake.notify_one();
+            let _ = r.line.frames.send(wire::encode(r.there, kind, &(accepted as u32).to_le_bytes()));
+        }
+        return true;
     }
     // While the line is down this goes nowhere: typing into a gap is lost, not queued.
     let _ = r.line.frames.send(wire::encode(r.there, kind, payload));

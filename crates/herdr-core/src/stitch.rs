@@ -299,7 +299,7 @@ impl Core {
             for v in st.viewers.get_mut(&id).into_iter().flatten() {
                 v.recovering = recovering;
                 v.conn.with(|out| {
-                    out.data(v.channel, &paint);
+                    out.paint(v.channel, &paint);
                 });
             }
         }

@@ -3,12 +3,34 @@
 use super::*;
 
 pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResult, RpcError> {
+    let attach = match p.attach.take() {
+        Some(req) => {
+            let conn = core.conn.ok_or_else(|| {
+                RpcError::new(
+                    "needs_framed",
+                    "attached run needs a framed connection",
+                    "send hello with framed: true first",
+                )
+            })?;
+            if req.cols == 0 || req.rows == 0 {
+                return Err(RpcError::invalid_params("attach.cols and attach.rows must be at least 1"));
+            }
+            Some((conn, req))
+        }
+        None => None,
+    };
     // A template is found only by template lookup, never by terminal name.
     let template = match p.argv.first() {
         Some(name) => crate::templates::load(&core.paths, name)?,
         None => None,
     };
     let first = template.as_ref().map(|t| crate::templates::first_message(t, &p.argv[1..].join(" ")));
+    if attach.is_some() && p.wait {
+        return Err(RpcError::invalid_params("attach cannot be combined with wait; call terminal.wait separately"));
+    }
+    if attach.is_some() && first.as_ref().is_some_and(|text| !text.is_empty()) {
+        return Err(RpcError::invalid_params("attach cannot be combined with a template first message"));
+    }
     match (&template, p.line.take(), p.argv.is_empty()) {
         // A shell line (VAR=value prefixes, quotes, ~); sh replaces itself with a single command.
         (Some(t), None, _) => p.argv = vec!["sh".into(), "-c".into(), t.command.clone()],
@@ -27,7 +49,9 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             p.env.insert(pager.into(), "cat".into());
         }
     }
-    let started = start(core, p, template).await?;
+    let loss_notifications = attach.as_ref().map(|(_, req)| req.loss_notifications);
+    let paint_end = attach.as_ref().map(|(_, req)| req.paint_end);
+    let (started, channel, resize_notifications) = start(core, p, template, attach).await?;
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
         Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref()).await),
@@ -57,8 +81,24 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             (Some(r), Some(text))
         }
     };
-    core.flush_saved().await?;
-    Ok(RunResult { terminal: Public(started), first_message, wait, output })
+    if let Err(error) = core.flush_saved().await {
+        if let (Some(conn), Some(channel)) = (core.conn, channel) {
+            core.detach(conn, Some(channel));
+            conn.with(|out| out.discard(channel));
+        }
+        return Err(error);
+    }
+    Ok(RunResult {
+        terminal: Public(started),
+        first_message,
+        wait,
+        output,
+        channel,
+        automatic_input: channel.map(|_| true),
+        resize_notifications,
+        loss_notifications,
+        paint_end,
+    })
 }
 
 /// Output a run hands back: at most `RUN_OUTPUT` bytes, whole lines from the
@@ -92,7 +132,8 @@ pub(super) async fn start(
     core: &Arc<Core>,
     p: RunParams,
     template: Option<crate::templates::Template>,
-) -> Result<Terminal, RpcError> {
+    attach: Option<(&Arc<crate::wire::Conn>, RunAttach)>,
+) -> Result<(Terminal, Option<u32>, Option<bool>), RpcError> {
     not_stopping(&core.lock())?;
     if let Some(fallback) = &p.exit_fallback {
         fallback.validate(p.keep)?;
@@ -137,9 +178,12 @@ pub(super) async fn start(
             .map(crate::terminals::address),
         _ => None,
     };
-    let (id, rx) = {
+    let (id, rx, channel, resize_notifications) = {
         let mut st = core.lock();
         not_stopping(&st)?;
+        if attach.as_ref().is_some_and(|(conn, _)| conn.gone.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(RpcError::new("unavailable", "the connection closed", ""));
+        }
         let instance = st
             .current()
             .ok_or_else(|| {
@@ -191,20 +235,39 @@ pub(super) async fn start(
             terminal.exit_fallback = Some(record);
             plan
         });
+        let (channel, resize_notifications) = if let Some((conn, req)) = attach.as_ref() {
+            let resize = req.observe && req.resize_notifications;
+            let request = crate::viewers::AttachRequest {
+                observe: req.observe,
+                loss_notifications: req.loss_notifications,
+                paint_end: req.paint_end,
+                resize_notifications: req.resize_notifications,
+                input_rejections: req.input_rejections,
+                history: req.history,
+                size: (req.cols, req.rows),
+                display: req.display.clone(),
+                resumed: req.resumed,
+            };
+            let (channel, _) = core.attach_locked(&mut st, conn, id, request);
+            (Some(channel), Some(resize))
+        } else {
+            (None, None)
+        };
+        let (cols, rows) = (st.reg.terminals[&id].cols, st.reg.terminals[&id].rows);
         let (tx, rx) = tokio::sync::oneshot::channel();
         st.pending.insert(id, tx);
         let spawn = proto::Spawn { argv: p.argv, env, cwd, cols, rows, exit_fallback, inherited_fence: false };
         // Queue the snapshot before spawning; the next start kills any unrecorded spawn.
         core.save(&st);
         st.link(id).expect("assigned holder").send(&proto::json_frame(proto::SPAWN, id, &spawn));
-        (id, rx)
+        (id, rx, channel, resize_notifications)
     };
     let spawn_ms = std::env::var("HC_SPAWN_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(10_000);
     let spawned = tokio::time::timeout(Duration::from_millis(spawn_ms), rx).await;
     let mut st = core.lock();
     match spawned {
         // As it was when it started: with --rm it may already be gone.
-        Ok(Ok(Ok(started))) => Ok(started),
+        Ok(Ok(Ok(started))) => Ok((started, channel, resize_notifications)),
         other => {
             st.pending.remove(&id);
             let keep = st.reg.terminals.get(&id).is_some_and(|t| {
@@ -224,6 +287,11 @@ pub(super) async fn start(
                 Ok(Ok(Err(e))) => e,
                 _ => "the holder did not answer".into(),
             };
+            drop(st);
+            if let (Some((conn, _)), Some(channel)) = (attach.as_ref(), channel) {
+                core.detach(conn, Some(channel));
+                conn.with(|out| out.discard(channel));
+            }
             Err(RpcError::new("spawn_failed", error, "check the program name and cwd"))
         }
     }
