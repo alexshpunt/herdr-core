@@ -78,13 +78,17 @@ impl Scratch {
         cmd
     }
 
+    fn endpoint(&self, session: &str) -> PathBuf {
+        #[cfg(unix)]
+        let socket = self.root.join("run/herdr-core").join(format!("{session}.sock"));
+        #[cfg(windows)]
+        let socket = PathBuf::from(format!(r"\\.\pipe\herdr-core-{}-{session}.sock", self.user));
+        socket
+    }
+
     /// Whether anything listens on the default session's endpoint here.
     fn default_endpoint_is_free(&self) -> bool {
-        #[cfg(unix)]
-        let socket = self.root.join("run/herdr-core/default.sock");
-        #[cfg(windows)]
-        let socket = PathBuf::from(format!(r"\\.\pipe\herdr-core-{}-default.sock", self.user));
-        herdr_core::platform::connect(&socket).is_err()
+        herdr_core::platform::connect(&self.endpoint("default")).is_err()
     }
 }
 
@@ -121,9 +125,17 @@ fn status_only_reports_a_running_core() {
     let s = Scratch::new();
     let args = &["--json", "server", "status"];
     assert_status_stopped(&s.hc("moved", Some("status"), args));
+    assert!(!s.state_dir("moved", "status").exists());
+    assert!(herdr_core::platform::connect(&s.endpoint("status")).is_err());
+    #[cfg(unix)]
+    assert!(!s.endpoint("status").exists());
+
     let human = s.hc("moved", Some("status"), &["server", "status"]);
     assert_eq!(human.status.code(), Some(5), "{human:?}");
-    assert!(!s.state_dir("moved", "status").join("core.json").exists());
+    assert!(!s.state_dir("moved", "status").exists());
+    assert!(herdr_core::platform::connect(&s.endpoint("status")).is_err());
+    #[cfg(unix)]
+    assert!(!s.endpoint("status").exists());
 
     let started = s.hc("moved", Some("status"), &["--json", "server", "start"]);
     assert!(started.status.success(), "{started:?}");
@@ -170,7 +182,10 @@ fn no_autostart_refuses_each_client_without_creating_a_core() {
         }
         let out = child.wait_with_output().unwrap();
         assert_no_server(&out);
-        assert!(!s.state_dir("moved", "existing").join("core.json").exists(), "{args:?}");
+        assert!(!s.state_dir("moved", "existing").exists(), "{args:?}");
+        assert!(herdr_core::platform::connect(&s.endpoint("existing")).is_err(), "{args:?}");
+        #[cfg(unix)]
+        assert!(!s.endpoint("existing").exists(), "{args:?}");
     }
 }
 
@@ -195,6 +210,15 @@ fn no_autostart_reuses_a_running_core_and_does_not_replace_a_stopped_one() {
     let started = s.hc("moved", Some("existing"), &["--json", "server", "start"]);
     assert!(started.status.success(), "{started:?}");
     let before: Value = serde_json::from_slice(&started.stdout).unwrap();
+    std::fs::write(s.root.join("fixture.txt"), b"fixture").unwrap();
+    let commands =
+        [&["--json", "get", "t1"][..], &["--json", "put", "t1", "fixture.txt"][..], &["--json", "kill", "t1"][..]];
+    for args in commands {
+        let out = s.command("moved", Some("existing"), args).env("HC_NO_AUTOSTART", "1").output().unwrap();
+        // A missing terminal error comes from the running core, not the client.
+        assert_eq!(out.status.code(), Some(3), "{args:?}: {out:?}");
+        assert_eq!(error(&out)["kind"], "not_found", "{args:?}: {out:?}");
+    }
     let out = s.command("moved", Some("existing"), &["--json", "ls"]).env("HC_NO_AUTOSTART", "1").output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let status = s.hc("moved", Some("existing"), &["--json", "server", "status"]);
@@ -204,6 +228,10 @@ fn no_autostart_reuses_a_running_core_and_does_not_replace_a_stopped_one() {
     let saved = std::fs::read(&identity).unwrap();
     let stopped = s.hc("moved", Some("existing"), &["--json", "server", "stop"]);
     assert!(stopped.status.success(), "{stopped:?}");
+    for args in commands {
+        let out = s.command("moved", Some("existing"), args).env("HC_NO_AUTOSTART", "1").output().unwrap();
+        assert_no_server(&out);
+    }
     let out = s.command("moved", Some("existing"), &["--json", "ls"]).env("HC_NO_AUTOSTART", "1").output().unwrap();
     assert_no_server(&out);
     assert_eq!(std::fs::read(identity).unwrap(), saved);
@@ -388,21 +416,33 @@ fn explicit_socket_reaches_its_core_despite_a_stale_client_identity() {
     let s = Scratch::new();
     let started = s.hc("state-a", Some("shared"), &["--json", "server", "start"]);
     assert!(started.status.success(), "{}", String::from_utf8_lossy(&started.stderr));
-    let other = s.state_dir("state-b", "shared");
+    let other = s.state_dir("state-b", "other");
     std::fs::create_dir_all(&other).unwrap();
-    std::fs::write(other.join("core.json"), r#"{"id":"feedfacefeedface","name":"elsewhere"}"#).unwrap();
+    let identity = other.join("core.json");
+    let saved = r#"{"id":"feedfacefeedface","name":"elsewhere"}"#;
+    std::fs::write(&identity, saved).unwrap();
 
-    #[cfg(unix)]
-    let socket = s.root.join("run/herdr-core/shared.sock");
-    #[cfg(windows)]
-    let socket = PathBuf::from(format!(r"\\.\pipe\herdr-core-{}-shared.sock", s.user));
-    let out = s.command("state-b", Some("shared"), &["--json", "ls"]).env("HC_SOCKET", &socket).output().unwrap();
+    let socket = s.endpoint("shared");
+    let out = s
+        .command("state-b", Some("other"), &["--json", "ls"])
+        .env("HC_SOCKET", &socket)
+        .env("HC_NO_AUTOSTART", "1")
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let _: Value = serde_json::from_slice(&out.stdout).unwrap();
     // Commands that require an existing core use a separate connection path.
     let stop =
-        s.command("state-b", Some("shared"), &["--json", "server", "stop"]).env("HC_SOCKET", &socket).output().unwrap();
+        s.command("state-b", Some("other"), &["--json", "server", "stop"]).env("HC_SOCKET", &socket).output().unwrap();
     assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+    let out = s
+        .command("state-b", Some("other"), &["--json", "ls"])
+        .env("HC_SOCKET", &socket)
+        .env("HC_NO_AUTOSTART", "1")
+        .output()
+        .unwrap();
+    assert_no_server(&out);
+    assert_eq!(std::fs::read_to_string(identity).unwrap(), saved);
 }
 
 #[test]
