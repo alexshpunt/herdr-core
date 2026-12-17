@@ -70,10 +70,6 @@ pub fn may_autostart(_explicit: bool) -> Result<(), crate::rpc::RpcError> {
     Ok(())
 }
 
-pub fn status_may_start_core() -> bool {
-    true
-}
-
 pub fn connect_error(_error: &io::Error, _existing_only: bool) -> Option<crate::rpc::RpcError> {
     None
 }

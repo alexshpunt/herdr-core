@@ -103,6 +103,7 @@ const CORE_INPUTS: &[&str] = &[
     "HC_SOCKET",
     "HC_INSTALL_DIR",
     "HC_NO_REGISTRY_ENV",
+    "HC_NO_AUTOSTART",
     "HERDR_RELEASES_URL",
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -273,6 +274,9 @@ pub fn login_session() -> Option<LoginSession> {
 }
 
 pub fn connect_for_app(paths: &crate::paths::Paths) -> Result<Stream, crate::rpc::RpcError> {
+    if crate::client::no_autostart() {
+        return crate::client::require_existing_only(paths);
+    }
     #[cfg(target_os = "macos")]
     {
         macos_session::connect(paths)
