@@ -86,7 +86,38 @@ pub fn connect_existing_checked(paths: &Paths) -> Result<Option<Stream>, RpcErro
 
 /// Connects to this session's core, starting it if nobody is listening.
 pub fn connect_or_start(paths: &Paths) -> Result<Stream, RpcError> {
+    if no_autostart() {
+        return require_existing_only(paths);
+    }
     connect_starting(paths, false)
+}
+
+/// The inherited client opt-in does not apply to explicit lifecycle commands.
+pub fn no_autostart() -> bool {
+    std::env::var_os("HC_NO_AUTOSTART").is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+pub fn connect_or_start_lifecycle(paths: &Paths) -> Result<Stream, RpcError> {
+    connect_starting(paths, false)
+}
+
+pub fn no_server(paths: &Paths) -> RpcError {
+    RpcError::new(
+        "no_server",
+        format!("no core is listening at {}", paths.socket.display()),
+        "start the core explicitly with hc server start",
+    )
+}
+
+pub fn require_existing_only(paths: &Paths) -> Result<Stream, RpcError> {
+    let stream = platform::connect(&paths.socket).map_err(|error| {
+        if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) {
+            no_server(paths)
+        } else {
+            platform::connect_error(&error, true).unwrap_or_else(|| unavailable(error.to_string()))
+        }
+    })?;
+    own_core(paths, stream, false)
 }
 
 pub fn connect_or_start_explicit(paths: &Paths) -> Result<Stream, RpcError> {

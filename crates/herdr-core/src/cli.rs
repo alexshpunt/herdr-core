@@ -624,8 +624,9 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             }
             let stream = match action {
                 ServerCmd::Start | ServerCmd::Restart { fresh: true } => client::connect_or_start_explicit(&paths)?,
-                ServerCmd::Status if !crate::platform::status_may_start_core() => client::require_existing(&paths)?,
-                _ => client::connect_or_start(&paths)?,
+                ServerCmd::Status => client::require_existing(&paths)?,
+                ServerCmd::Restart { fresh: false } => client::connect_or_start_lifecycle(&paths)?,
+                _ => unreachable!(),
             };
             let r = client::call(&stream, "server.status", json!({})).map_err(|e| client::explain_closed(&paths, e))?;
             let id = r["core"]["id"].as_str().unwrap_or("?");

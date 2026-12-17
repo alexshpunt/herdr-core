@@ -286,10 +286,6 @@ pub fn may_autostart(explicit: bool) -> Result<(), crate::rpc::RpcError> {
     if explicit { Ok(()) } else { super::windows_session::check_autostart() }
 }
 
-pub fn status_may_start_core() -> bool {
-    false
-}
-
 pub fn connect_error(error: &io::Error, existing_only: bool) -> Option<crate::rpc::RpcError> {
     if error.kind() == io::ErrorKind::PermissionDenied {
         Some(crate::rpc::RpcError::new(

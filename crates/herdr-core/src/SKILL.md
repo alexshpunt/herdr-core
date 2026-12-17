@@ -287,7 +287,7 @@ Unix stays an sh line. For WSL: `hc machine add --via 'wsl.exe -d Ubuntu -e sh -
 A machine whose SSH login fails shows `needs_login` and retries slowly (up to every 10 minutes);
 `hc machine login <name>` in a terminal reconnects now.
 
-On Windows, `hc server status` never starts a core. If elevated SSH startup
+`hc server status` never starts a core. If elevated Windows SSH startup
 would block the same user's desktop session, open Herdr on that Windows
 machine or run `hc server start` in a normal desktop terminal, then reconnect.
 Headless Windows machines can still start their core over SSH.
@@ -492,7 +492,13 @@ cannot observe them.
   If Windows cannot determine the account's default state location, it refuses
   an implicit start and any connection without a saved identity rather than
   assume the default endpoint is safe. Give scratch profiles their own `HC_SESSION`.
+- Set `HC_NO_AUTOSTART=1` in a fixture's environment to make client commands,
+  including `connect` and `events`, connect only to an existing core. The switch
+  is inherited by subprocesses; any non-empty value except `0` enables it.
+  A missing or refused endpoint returns `no_server` (exit 12), without creating
+  state or starting a core. Explicit `server start` and `server restart` ignore
+  this switch. Existing connections end normally when the core disconnects.
 - Errors are `{error: {kind, message, hint}}` on stderr. Exit codes include
-  3 not_found, 7 needs_target, 9 blocked, 10 status_mismatch, 11 finished.
+  3 not_found, 7 needs_target, 9 blocked, 10 status_mismatch, 11 finished, 12 no_server.
 - Codex must run with `--no-daemon` (including templates), or its commands
   execute outside hc.
