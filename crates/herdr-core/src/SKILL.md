@@ -463,23 +463,20 @@ cannot observe them.
   a restart. The handoff expires after three minutes and cannot cross a Linux/macOS
   boot; Windows checks age, so a fast reboot can reuse it once. Session paths
   (HOME, XDG, HC_SESSION, HC_SOCKET) and service bookkeeping stay with the launcher.
-  On macOS, SSH versus launchd follows the launcher, not the saved environment.
-  An update starting implicitly without a saved environment uses platform defaults.
+  macOS SSH/launchd follows the launcher; implicit updates without a saved environment use platform defaults.
 - On Unix, exit, `hc kill`, pane close and server stop do not sweep detached
   processes. They hang up the terminal and end its own program and foreground
   job; deliberately detached programs can survive (background server ports may
   stay busy). Child terminals still end with their parent unless
   `--outlive-parent`. Unexpected holder loss still sweeps inherited cleanup
   tokens, including detached programs; Windows keeps job-object cleanup.
-  Terminals kept alive through an update retain their old holder's behavior
-  until recreated.
-- For Windows test isolation, set `HC_NO_REGISTRY_ENV=1` on the Core to skip
-  registry refresh for new programs. Any non-empty value except `0` enables it.
-  An implicit start keeps the switch but still rebuilds the Core's own startup
-  environment; use an explicit start to preserve exact scratch paths. The switch
-  has no effect on Linux or macOS.
-- Never `hc server stop` or restart the user's core unless asked: it affects every
-  terminal. Tests need their own `HC_SESSION` and scratch XDG paths.
+  Terminals kept through an update retain old holder behavior until recreated.
+- For Windows tests, `HC_NO_REGISTRY_ENV=1` skips registry refresh for new programs.
+  Any non-empty value except `0` enables it. Implicit start retains the switch but
+  rebuilds startup environment; use explicit start to preserve scratch paths.
+  It has no effect on Linux or macOS.
+- Never stop/restart the user's core unless asked: it affects every terminal.
+  Tests need their own `HC_SESSION` and scratch XDG paths.
 - State moved off its default location (`XDG_STATE_HOME`; on Windows also
   `LOCALAPPDATA` or `USERPROFILE`) with no `HC_SESSION`/`HC_SOCKET` would share
   the user's default endpoint. Implicit commands never start a core there: they
@@ -492,12 +489,10 @@ cannot observe them.
   If Windows cannot determine the account's default state location, it refuses
   an implicit start and any connection without a saved identity rather than
   assume the default endpoint is safe. Give scratch profiles their own `HC_SESSION`.
-- Set `HC_NO_AUTOSTART=1` in a fixture's environment to make client commands,
-  including `connect` and `events`, connect only to an existing core. The switch
-  is inherited by subprocesses; any non-empty value except `0` enables it.
-  A missing or refused endpoint returns `no_server` (exit 12), without creating
-  state or starting a core. Explicit `server start` and `server restart` ignore
-  this switch. Existing connections end normally when the core disconnects.
+- `HC_NO_AUTOSTART=1` is inherited: clients, including `connect` and `events`,
+  only connect to an existing core. A missing/refused endpoint returns `no_server`
+  (exit 12) without creating state. Any non-empty value except `0` enables it;
+  explicit start/restart ignore it.
 - Errors are `{error: {kind, message, hint}}` on stderr. Exit codes include
   3 not_found, 7 needs_target, 9 blocked, 10 status_mismatch, 11 finished, 12 no_server.
 - Codex must run with `--no-daemon` (including templates), or its commands

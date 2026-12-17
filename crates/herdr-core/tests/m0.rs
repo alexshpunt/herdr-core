@@ -98,6 +98,7 @@ fn invalid_utf8_arguments_are_usage_errors_not_panics() {
 #[test]
 fn autostarts_and_keeps_its_identity_across_restarts() {
     let s = Session::new();
+    s.json(&["ls"]);
     let first = s.json(&["server", "status"]);
     let id = first["core"]["id"].as_str().unwrap().to_string();
     assert_eq!(id.len(), 32);
@@ -108,6 +109,7 @@ fn autostarts_and_keeps_its_identity_across_restarts() {
     wait_until("core exit", || !pid_alive(pid));
     assert!(!s.socket().exists());
 
+    s.json(&["ls"]);
     let second = s.json(&["server", "status"]);
     assert_eq!(second["core"]["id"], id.as_str());
     assert_ne!(second["pid"].as_i64().unwrap(), pid);
@@ -116,14 +118,21 @@ fn autostarts_and_keeps_its_identity_across_restarts() {
 #[test]
 fn concurrent_commands_start_one_core() {
     let s = Session::new();
-    let children: Vec<_> =
-        (0..6).map(|_| s.cmd().args(["server", "status"]).stdout(Stdio::piped()).spawn().unwrap()).collect();
+    let children: Vec<_> = (0..6)
+        .map(|_| {
+            let mut child = s.cmd().arg("connect").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            writeln!(child.stdin.as_mut().unwrap(), r#"{{"jsonrpc":"2.0","id":1,"method":"server.status"}}"#).unwrap();
+            child
+        })
+        .collect();
     let pids: Vec<i64> = children
         .into_iter()
-        .map(|c| {
-            let out = c.wait_with_output().unwrap();
-            assert!(out.status.success());
-            serde_json::from_slice::<Value>(&out.stdout).unwrap()["pid"].as_i64().unwrap()
+        .map(|mut child| {
+            let mut line = String::new();
+            BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            drop(child.stdin.take());
+            assert!(child.wait().unwrap().success());
+            serde_json::from_str::<Value>(&line).unwrap()["result"]["pid"].as_i64().unwrap()
         })
         .collect();
     assert!(pids.iter().all(|p| *p == pids[0]), "{pids:?}");
