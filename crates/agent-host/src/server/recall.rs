@@ -1,6 +1,6 @@
 //! Gives an agent the records that help with a message. A search on this machine takes the likely ones by words and by
-//! meaning, and the decision model that the user chose picks from them. Without one, or when it fails, the agent gets the
-//! nearest ones with the note that nobody checked them. Both models run in the extension of the memory.
+//! meaning, and the decision model or the extension that the user chose picks from them. Without one, or when it fails, the
+//! agent gets the nearest ones with the note that nobody checked them. Both models run in the extension of the memory.
 
 use std::{
     collections::HashMap,
@@ -24,7 +24,7 @@ use tokio::{
 use super::memory::Shared;
 use crate::{
     connection::{Asked, Recall, Recalled},
-    extensions::commands::Commands,
+    extensions::commands::{Commands, RecordPicker},
     history::Conversation,
     later::Hooks,
     list::{Caller, Chat},
@@ -45,6 +45,8 @@ const CANDIDATES: usize = 100;
 const UNCHECKED: usize = 5;
 /// The ID of the choice without a decision model.
 const COMPUTER: &str = "local";
+/// Before the name of an extension that picks.
+const OF_EXTENSION: &str = "extension:";
 const WARNING: &str = "No decision model checked these records. They are only similar to the message, and many of them do not \
                        belong to it. Read one only if its summary fits the message.\n\n";
 /// The beginning of a long message tells what it is about, and the end of a long answer is the nearest to the message.
@@ -71,6 +73,8 @@ enum Picker {
     Computer,
     /// The ID of a decision model.
     Model(String),
+    /// The name of an extension.
+    Extension(String),
 }
 
 impl Picker {
@@ -79,19 +83,23 @@ impl Picker {
         match model {
             None | Some(COMPUTER) => Some(Self::Computer),
             Some(NOBODY) => None,
-            Some(model) => Some(Self::Model(model.to_owned())),
+            Some(chosen) => Some(match chosen.strip_prefix(OF_EXTENSION) {
+                Some(extension) => Self::Extension(extension.to_owned()),
+                None => Self::Model(chosen.to_owned()),
+            }),
         }
     }
 
-    fn id(&self) -> &str {
+    fn id(&self) -> String {
         match self {
-            Self::Computer => COMPUTER,
-            Self::Model(model) => model,
+            Self::Computer => COMPUTER.to_owned(),
+            Self::Model(model) => model.clone(),
+            Self::Extension(extension) => format!("{OF_EXTENSION}{extension}"),
         }
     }
 }
 
-/// A record for the agent, with the score of the decision model from 0 to 1.
+/// A record for the agent, with the score from 0 to 1 of the decision model or of an extension that gives one.
 struct Picked {
     record: Record,
     score: Option<f64>,
@@ -102,7 +110,7 @@ struct Picked {
 struct Found {
     records: Vec<Picked>,
     is_unchecked: bool,
-    /// Why the chosen decision model did not check them.
+    /// Why the chosen decision model or extension did not pick them.
     reason: Option<String>,
     /// Why the search did not use the meaning.
     words_only: Option<String>,
@@ -147,7 +155,7 @@ struct Judged {
 struct Judgement {
     /// The number of the record.
     id: i64,
-    score: f64,
+    score: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -217,6 +225,14 @@ fn tell_candidates(records: &[Record], catalogs: &HashMap<String, String>) -> Va
         })
     };
     records.iter().map(one).collect()
+}
+
+/// Those of the records that help, the best first.
+fn choose_from(candidates: Vec<Record>, answer: Value) -> Result<Vec<Picked>> {
+    let Judged { records } = serde_json::from_value(answer)?;
+    let mut known: HashMap<_, _> = candidates.into_iter().map(|record| (record.number, record)).collect();
+    let pick = |Judgement { id, score }| Some(Picked { record: known.remove(&id)?, score });
+    Ok(records.into_iter().filter_map(pick).collect())
 }
 
 fn start_of(text: &str, limit: usize) -> &str {
@@ -294,7 +310,7 @@ impl Recaller {
         let caller = chat.clone().map_or(Caller::Unknown, Caller::Agent);
         let Ok((Some(picker), _)) = self.choice_of(&caller).await else { return };
         let model = match picker {
-            Picker::Computer => None,
+            Picker::Computer | Picker::Extension(_) => None,
             Picker::Model(model) => Some(model),
         };
         if self.is_on_for(chat).await.unwrap_or(false) {
@@ -341,7 +357,7 @@ impl Recaller {
         });
         found.keep_time("meaning", start);
 
-        if let Picker::Model(model) = picker {
+        if !matches!(picker, Picker::Computer) {
             let searched = Instant::now();
             let (shared, caller, words) = (shared.clone(), caller.clone(), message.clone());
             let (meaning, wanted) = (meaning.clone(), rules.clone());
@@ -356,17 +372,26 @@ impl Recaller {
             }
             let asked = Instant::now();
             let rest = LIMIT.saturating_sub(start.elapsed());
-            let question = json!({
-                "model": model, "message": message, "reply": end_of(reply, MAX_REPLY_CHARS),
+            let mut question = json!({
+                "message": message, "reply": end_of(reply, MAX_REPLY_CHARS),
                 "records": tell_candidates(&candidates, &catalogs),
-                "strictness": rules.strictness, "wishes": rules.wishes,
+                "most": rules.most, "strictness": rules.strictness, "wishes": rules.wishes,
             });
-            let judged = within(rest, "the decision model", self.judge(&question, candidates)).await;
-            found.keep_time("decision", asked);
-            match judged {
-                Ok(mut records) => {
-                    records.truncate(rules.most);
-                    return Ok(Found { records, ..found });
+            let (step, answer) = match &picker {
+                Picker::Extension(extension) => {
+                    let answer = self.commands.pick(extension, &question);
+                    ("extension", within(rest, &format!("the extension {extension}"), answer).await)
+                }
+                Picker::Model(_) | Picker::Computer => {
+                    question["model"] = json!(picker.id());
+                    ("decision", within(rest, "the decision model", self.commands.ask("memory/judge", &question)).await)
+                }
+            };
+            found.keep_time(step, asked);
+            match answer.and_then(|answer| choose_from(candidates, answer)) {
+                Ok(records) => {
+                    found.records = records.into_iter().take(rules.most).collect();
+                    return Ok(found);
                 }
                 Err(error) => found.reason = Some(format!("{error:#}")),
             }
@@ -378,14 +403,6 @@ impl Recaller {
         found.records = near.into_iter().map(|record| Picked { record, score: None }).collect();
         found.keep_time("nearest", searched);
         Ok(found)
-    }
-
-    /// Those of the records that help, the best first.
-    async fn judge(&self, question: &Value, candidates: Vec<Record>) -> Result<Vec<Picked>> {
-        let Judged { records } = serde_json::from_value(self.commands.ask("memory/judge", question).await?)?;
-        let mut known: HashMap<_, _> = candidates.into_iter().map(|record| (record.number, record)).collect();
-        let pick = |Judgement { id, score }| Some(Picked { record: known.remove(&id)?, score: Some(score) });
-        Ok(records.into_iter().filter_map(pick).collect())
     }
 
     /// Nothing until the local model is there.
@@ -459,11 +476,16 @@ impl Recaller {
         let models = told["models"].as_array_mut().context("the memory told no models")?;
         let computer = json!({ "id": COMPUTER, "name": "This computer", "by": "no decision model", "isReady": true });
         models.insert(0, computer);
+        models.extend(self.commands.pickers().await?.into_iter().map(|RecordPicker { extension, name, description, uses }| {
+            json!({
+                "id": format!("{OF_EXTENSION}{extension}"), "name": name, "by": format!("the extension {extension}"),
+                "isReady": true, "extension": { "name": extension, "about": description, "uses": uses },
+            })
+        }));
         let settings = self.shared().context("the host ends")?.settings().get();
         let is_off = self.settings().is_none();
-        let chosen = |model: &Option<String>| {
-            Picker::of(model.as_deref()).filter(|_| !is_off).map(|picker| picker.id().to_owned())
-        };
+        let chosen =
+            |model: &Option<String>| Picker::of(model.as_deref()).filter(|_| !is_off).map(|picker| picker.id());
         let own = settings.memory_projects.iter();
         let own = own.map(|(id, own)| (id.clone(), json!({ "chosen": chosen(&own.model), "rules": own.rules })));
         told["chosen"] = json!(chosen(&settings.memory_model));
@@ -472,11 +494,19 @@ impl Recaller {
         Ok(told)
     }
 
-    /// Only a model that answers can be chosen. Without an ID, no agent gets records by itself. With a project, the choice is
-    /// for this one, which must have its own.
+    /// Only a model that answers and an extension that is there can be chosen. Without an ID, no agent gets records by
+    /// itself. With a project, the choice is for this one, which must have its own.
     pub(super) async fn choose(&self, model: Option<String>, project: Option<&str>) -> Result<()> {
-        if let Some(model) = model.as_ref().filter(|model| *model != COMPUTER) {
-            self.commands.ask("memory/try", &json!({ "model": model })).await?;
+        match model.as_deref().and_then(|model| Picker::of(Some(model))) {
+            Some(Picker::Model(model)) => {
+                self.commands.ask("memory/try", &json!({ "model": model })).await?;
+            }
+            Some(Picker::Extension(extension)) => {
+                let pickers = self.commands.pickers().await?;
+                let is_there = pickers.iter().any(|picker| picker.extension.to_string() == extension);
+                ensure!(is_there, "no extension {extension} picks records");
+            }
+            Some(Picker::Computer) | None => {}
         }
         let model = Some(model.unwrap_or_else(|| NOBODY.to_owned()));
         self.change(|settings| match project {

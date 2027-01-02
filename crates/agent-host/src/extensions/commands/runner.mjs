@@ -30,6 +30,8 @@ const commands = [];
 const answers = new Map();
 /** Who hears what happens in a chat, in the order of the extensions. */
 const listeners = [];
+/** Who can pick the records of the memory for a message, at most one for each extension. */
+const pickers = [];
 /** What the host can stop, by the ID of its question. */
 const stops = new Map();
 let extensions = [];
@@ -234,6 +236,30 @@ async function runCommand(argv, context) {
   return readResult(await running.run(command.extension, () => command.run(values, context)));
 }
 
+/** What a picker can do with the settings of the user. */
+const USES = ["strictness", "wishes"];
+
+function addRecordPicker(extension, { name, description = "", uses = [], pick } = {}) {
+  if (typeof name !== "string" || !name.trim()) throw new Error("a record picker needs a name");
+  if (typeof pick !== "function") throw new Error(`the record picker "${name}" needs a function pick`);
+  const unknown = uses.find((use) => !USES.includes(use));
+  if (unknown !== undefined) throw new Error(`a record picker can use ${USES.join(" and ")}, not ${unknown}`);
+  if (pickers.some((picker) => picker.extension === extension)) throw new Error("an extension has only one record picker");
+  pickers.push({ extension, name, description, uses, pick });
+}
+
+/** The records that a picker chose, the best first. Each is an ID, or an ID with a score. */
+function readPicked(picked, records) {
+  if (!Array.isArray(picked)) throw new Error("pick must return a list of IDs");
+  const known = new Set(records.map(({ id }) => id));
+  return picked.map((one) => {
+    const { id, score = null } = typeof one === "object" && one ? one : { id: one };
+    if (!known.has(id)) throw new Error(`pick returned ${JSON.stringify(id)}, which is not the ID of a record that it got`);
+    if (score !== null && !(score >= 0 && score <= 1)) throw new Error(`the score of ${id} is not between 0 and 1`);
+    return { id, score };
+  });
+}
+
 async function load({ name, main }, reach) {
   const { core: program, host } = reach;
   tell({ loading: name });
@@ -250,6 +276,7 @@ async function load({ name, main }, reach) {
         ownChat: ({ terminal }) => ownChat(reach, terminal),
         run: runCommand,
         answer: (question, run) => answers.set(`${name}/${question}`, run),
+        addRecordPicker: (picker) => addRecordPicker(name, picker),
         on: (event, hear) => listeners.push({ extension: name, event, hear }),
         keys: keysOf(name),
         decisions,
@@ -257,11 +284,10 @@ async function load({ name, main }, reach) {
       });
     });
   } catch (error) {
-    for (let at = commands.length - 1; at >= 0; at -= 1) {
-      if (commands[at].extension === name) commands.splice(at, 1);
-    }
-    for (let at = listeners.length - 1; at >= 0; at -= 1) {
-      if (listeners[at].extension === name) listeners.splice(at, 1);
+    for (const all of [commands, listeners, pickers]) {
+      for (let at = all.length - 1; at >= 0; at -= 1) {
+        if (all[at].extension === name) all.splice(at, 1);
+      }
     }
     console.error(error);
     const isOld = error?.code === "ERR_UNKNOWN_FILE_EXTENSION" && !process.features.typescript;
@@ -278,12 +304,13 @@ async function start({ extensions: wanted, ...reach }) {
     ...{ extension, words, usage, description, help },
     is_program: isProgram,
   });
-  tell({ ready: commands.map(facts) });
+  tell({ ready: { commands: commands.map(facts), pickers: pickers.map(({ pick, ...picker }) => picker) } });
 }
 
 /** A line with a command runs it. One without only asks whether this process still works. */
-async function answer({ id, command: words, argv, context, question, params, stop }) {
+async function answer({ id, command: words, argv, context, question, picker, params, stop }) {
   if (stop) return stops.get(id)?.abort();
+  if (picker) return answerWith(id, picker, (signal) => pickRecords(picker, params, signal));
   if (question?.startsWith("on/")) return tellListeners(id, question.slice("on/".length), params);
   if (question) return answerHost(id, question, params);
   if (!words) return tell({ answer: { id, done: { text: "", json: null } } });
@@ -311,13 +338,23 @@ async function tellListeners(id, event, params) {
 
 async function answerHost(id, question, params) {
   const [extension] = question.split("/");
-  const stop = new AbortController();
-  stops.set(id, stop);
-  await tellOutcome(id, extension, async () => {
+  await answerWith(id, extension, (signal) => {
     const run = answers.get(question);
     if (!run) throw refusal("unavailable", `the extension ${extension} is off`);
-    return { done: { text: "", json: (await run(params, stop.signal)) ?? null } };
+    return run(params, signal);
   });
+}
+
+async function pickRecords(extension, params, signal) {
+  const { pick } = pickers.find((picker) => picker.extension === extension);
+  return { records: readPicked(await pick(params, { signal }), params.records) };
+}
+
+/** The host can stop this. */
+async function answerWith(id, extension, run) {
+  const stop = new AbortController();
+  stops.set(id, stop);
+  await tellOutcome(id, extension, async () => ({ done: { text: "", json: (await run(stop.signal)) ?? null } }));
   stops.delete(id);
 }
 

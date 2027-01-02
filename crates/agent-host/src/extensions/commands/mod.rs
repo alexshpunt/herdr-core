@@ -83,6 +83,16 @@ pub struct Command {
     pub is_program: bool,
 }
 
+/// An extension that can pick the records of the memory for a message.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RecordPicker {
+    pub extension: Name,
+    pub name: String,
+    pub description: String,
+    /// The settings of the user that it reads: `strictness` and `wishes`.
+    pub uses: Vec<String>,
+}
+
 /// An extension without commands, and why.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Problem {
@@ -251,6 +261,30 @@ impl Commands {
             Outcome::Done { json, .. } => Ok(json),
             Outcome::Failed { message, .. } => bail!(message),
             other => bail!("{question} has the answer {other:?}"),
+        }
+    }
+
+    pub async fn pickers(&self) -> Result<Vec<RecordPicker>> {
+        let (Running { node, .. }, _) = self.ready().await.map_err(|end| anyhow!(end.message))?;
+        Ok(node.pickers.clone())
+    }
+
+    /// Lets this extension pick records. Whoever drops this stops the work on it.
+    pub async fn pick(&self, extension: &str, params: &Value) -> Result<Value> {
+        let (Running { sources, node }, _) = self.ready().await.map_err(|end| anyhow!(end.message))?;
+        let Some(RecordPicker { extension, .. }) =
+            node.pickers.iter().find(|picker| picker.extension.to_string() == extension)
+        else {
+            bail!("the extension {extension} does not pick records any more: it is off, gone or broken");
+        };
+        let is_ours = |source: &&Source| source.name == *extension && !source.is_built_in;
+        let suspect = sources.iter().find(is_ours).map(|source| source.name.clone());
+        match node.pick(extension, suspect, params).await {
+            Ok(Outcome::Done { json, .. }) => Ok(json),
+            Ok(Outcome::Failed { message, .. }) => bail!(message),
+            Ok(other) => bail!("the extension {extension} has the answer {other:?}"),
+            Err(End { suspect: Some(name), message }) => bail!("the extension {name} ended Node.js: {message}"),
+            Err(End { suspect: None, message }) => bail!("Node.js ended: {message}"),
         }
     }
 

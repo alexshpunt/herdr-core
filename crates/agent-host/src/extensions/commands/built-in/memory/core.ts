@@ -247,7 +247,7 @@ export default function memory(core: Core) {
     description:
       "Show what can pick the records for each message of your user, or choose it. An agent gets these records without a " +
       "search. With a decision model, the message, the answer before it and up to 100 summaries go to its service, so " +
-      "choose one only when your user asks for it. `local` picks without a model and checks nothing, and `none` turns it off",
+      "choose one only when your user asks for it. An extension gets the same. `local` picks without a model and checks nothing, and `none` turns it off",
     options: {},
     async run({ id }) {
       if (id !== undefined) await core.host("POST", "/memory/model", { model: id === "none" ? null : id });

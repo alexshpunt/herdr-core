@@ -1317,3 +1317,82 @@ async fn the_user_sets_how_the_records_are_picked_and_tries_it() {
     assert_eq!(core.get("/memory/models").await["projects"], json!({}));
     core.stop().await;
 }
+
+/// It tells what it got, and fails as the message wants.
+const PICKER: &str = "
+    import { appendFileSync } from 'node:fs';
+    export default (core: any) => {
+      core.addRecordPicker({
+        name: 'Of a test',
+        uses: ['wishes'],
+        async pick({ message, records, wishes }, { signal }) {
+          const names = records.map(({ name }) => name);
+          appendFileSync(new URL('../../asked.log', import.meta.url), `picks from ${names.sort()} ${wishes}\\n`);
+          if (message.includes('broken')) throw new Error('no wiki');
+          if (message.includes('another')) return [999];
+          if (message.includes('crash')) return new Promise(() => setTimeout(() => { throw new Error('a late fault') }));
+          return records.map(({ id }) => ({ id, score: 0.5 }));
+        },
+      });
+    };";
+
+#[tokio::test]
+async fn an_extension_picks_from_the_records_that_the_agent_can_read() {
+    let core = Core::start("memory-picker").await;
+    let add = |name: &str, text: &str| {
+        let folder = core._hosts.folder().join("host/extensions").join(name);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("core.ts"), text).unwrap();
+    };
+    // The example that the authors of extensions read.
+    let (_, example) = include_str!("../../../docs/extensions.md").split_once("extensions}/topics/core.ts").unwrap();
+    add("topics", example.split("```").nth(1).unwrap().strip_prefix("ts").unwrap());
+    add("spy", PICKER);
+    core.go(Some("diary"));
+    core.add("Secret", json!({ "summary": "The shop has a secret" })).await;
+    core.go(Some("shop"));
+    let catalog = |name: &str| json!({ "catalog": name, "about": "A topic" });
+    for (name, summary, date, topic) in [
+        ("Opening", "The shop opens at nine", "2026-01-01", "hours"),
+        ("Sunday", "The shop opens late on Sunday", "2026-03-01", "hours"),
+        ("Tea", "Tea at the shop is free", "2026-02-01", "food"),
+    ] {
+        core.add(name, with(&catalog(topic), json!({ "summary": summary, "date": date }))).await;
+    }
+
+    let told = core.get("/memory/models").await;
+    let topics = told["models"].as_array().unwrap().iter().find(|model| model["id"] == "extension:topics").unwrap();
+    assert_eq!((&topics["name"], &topics["isReady"]), (&json!("By topic"), &json!(true)));
+    assert!(topics["extension"]["about"].as_str().unwrap().contains("newest"));
+    assert!(!core.choose(Some("extension:nobody")).await.contains(" 204 "));
+    assert!(core.choose(Some("extension:topics")).await.contains(" 204 "));
+    assert_eq!(tries(&core, Some("shop")).await, ["Sunday", "Opening"]);
+
+    // Another one for the shop alone. It never sees the private project.
+    assert!(does(&core, "/memory/own", json!({ "project": "shop", "isOwn": true })).await);
+    assert!(does(&core, "/memory/model", json!({ "project": "shop", "model": "extension:spy" })).await);
+    rule(&core, Some("shop"), json!({ "most": 2, "wishes": "No tea" })).await;
+    assert_eq!(tries(&core, Some("shop")).await.len(), 2);
+    assert!(core.asked().contains("picks from Opening,Sunday,Tea No tea"), "{}", core.asked());
+    assert_eq!(tries(&core, Some("diary")).await, ["Secret"], "the choice for all projects");
+    assert!(!core.asked().lines().any(|line| line.starts_with("picks") && line.contains("Secret")));
+    core.say("The shop of the extension").await;
+    assert!(core.learn("“The shop of the ext").await.contains("The shop"));
+    let shown = core.shows(1).await.remove(0);
+    assert_eq!((shown["records"].as_array().unwrap().len(), &shown["isUnchecked"]), (2, &Value::Null));
+    assert!(shown["steps"]["extension"].is_u64());
+
+    for (message, reason) in [
+        ("the broken shop", "the extension spy failed: no wiki"),
+        ("another shop", "the extension spy failed: pick returned 999"),
+        ("the crash of the shop", "the extension spy ended Node.js: a late fault"),
+        ("the shop after it", "the extension spy does not pick records any more"),
+    ] {
+        let tried = core.post("trial", json!({ "message": message, "project": "shop" })).await.unwrap();
+        assert!(tried["reason"].as_str().unwrap().starts_with(reason), "{tried}");
+        assert_eq!(tried["isUnchecked"], true);
+        assert!(!names(&tried["records"]).is_empty(), "the nearest ones come: {tried}");
+    }
+    assert_eq!(tries(&core, Some("diary")).await, ["Secret"], "the other one goes on");
+    core.stop().await;
+}

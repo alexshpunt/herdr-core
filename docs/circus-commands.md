@@ -891,7 +891,7 @@ Options:
 ## circus memory model
 
 ```text
-Show what can pick the records for each message of your user, or choose it. An agent gets these records without a search. With a decision model, the message, the answer before it and up to 100 summaries go to its service, so choose one only when your user asks for it. `local` picks without a model and checks nothing, and `none` turns it off
+Show what can pick the records for each message of your user, or choose it. An agent gets these records without a search. With a decision model, the message, the answer before it and up to 100 summaries go to its service, so choose one only when your user asks for it. An extension gets the same. `local` picks without a model and checks nothing, and `none` turns it off
 
 Usage: circus memory model [OPTIONS] [id]
 

@@ -411,7 +411,7 @@ impl Shared {
         Ok(member)
     }
 
-    /// Codex reads this when it starts. The user agreed with the choice of a decision model.
+    /// Codex reads this when it starts. It runs a hook only after somebody trusts it.
     async fn trust_hook(&self, program: &mut Program) {
         let is_wanted = self.agent.id == "codex" && self.agent.recall.as_ref().is_some_and(|recall| recall.is_on());
         let Some(hooks) = self.agent.hooks.as_ref().filter(|_| is_wanted) else { return };

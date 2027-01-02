@@ -32,13 +32,15 @@ circus memory edit m12 --version 1798650000000000 --summary "..."
 - `circus memory delete <id>` deletes a record. `circus memory catalog <name>` renames or describes a catalog.
 - `circus memory export` prints all records of a place as JSON, and `circus memory import <file>` adds or corrects many records
   at once from the same form.
-- `circus memory model [id]` shows the decision models that can pick the records for each message of your user, or chooses one.
-  Use it only when your user asks, because the messages go to the service of the model.
+- `circus memory model [id]` shows the decision models and extensions that can pick the records for each message of your user, or
+  chooses one. Use it only when your user asks, because the messages go to the service of the model.
+- For a search of its own kind, such as by topic, write an extension: `circus --skill extensions interface`, part "Pick the
+  records of the memory".
 
 ## Files
 
-- `{settings}`, keys `memory_recall` and `memory_model`: whether an agent gets records with a message, and the model that picks
-  them. `circus memory model` changes the model.
+- `{settings}`, keys `memory_recall` and `memory_model`: whether an agent gets records with a message, and the model or
+  extension that picks them, such as `extension:topics`. `circus memory model` changes the model.
 - `{settings}`, keys `memory_rules` and `memory_projects`: how many records come, how strict the model is, what your user prefers,
   and the catalogs and kinds that give none. A project in `memory_projects` has its own choice, also of the model. Your user
   changes them in Settings → Memory and sees there with **Try it** what an agent would get.

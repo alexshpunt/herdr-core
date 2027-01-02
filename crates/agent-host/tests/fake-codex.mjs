@@ -155,5 +155,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (id === PERMISSION && works && result.outcome.optionId === "once") {
     asks = false;
     finish();
+  } else if (method && id !== undefined) {
+    // As the adapters do. The host asks Codex to trust its hook, and would wait for the answer.
+    send({ id, error: { code: -32601, message: `Method not found: ${method}` } });
   }
 }

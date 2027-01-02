@@ -17,7 +17,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use super::{Command, Context, Outcome, Problem, Reach, find::Source};
+use super::{Command, Context, Outcome, Problem, Reach, RecordPicker, find::Source};
 use crate::{
     name::Name,
     process::{LineProcess, Output, agent_environment, limit},
@@ -34,6 +34,7 @@ pub struct Node {
     process: LineProcess,
     calls: Arc<Calls>,
     pub commands: Vec<Command>,
+    pub pickers: Vec<RecordPicker>,
     /// The extensions that did not load.
     pub problems: Vec<Problem>,
 }
@@ -65,7 +66,10 @@ struct Call {
 enum Told {
     Loading(Name),
     Failed(Problem),
-    Ready(Vec<Command>),
+    Ready {
+        commands: Vec<Command>,
+        pickers: Vec<RecordPicker>,
+    },
     Answer {
         id: u64,
         #[serde(flatten)]
@@ -91,13 +95,13 @@ impl Node {
         let load_limit = limit("HC_EXTENSION_LOAD_MS", LOAD_LIMIT);
         let mut loading = None;
         let mut problems = Vec::new();
-        let commands = loop {
+        let (commands, pickers) = loop {
             let ended = |message| End { suspect: loading.as_ref().map(Name::to_string), message };
             let told = timeout(load_limit, next(&mut lines)).await;
             match told.map_err(|_| ended(format!("it did not load within {} s", load_limit.as_secs())))? {
                 Ok(Told::Loading(name)) => loading = Some(name),
                 Ok(Told::Failed(problem)) => problems.push(problem),
-                Ok(Told::Ready(commands)) => break commands,
+                Ok(Told::Ready { commands, pickers }) => break (commands, pickers),
                 Ok(Told::Crashed(problem)) => return Err(problem.into()),
                 Ok(Told::Answer { .. }) => {}
                 Err(message) => return Err(ended(message)),
@@ -105,7 +109,7 @@ impl Node {
         };
         let calls = Arc::new(Calls::default());
         tokio::spawn(follow(lines, calls.clone()));
-        Ok(Self { process, calls, commands, problems })
+        Ok(Self { process, calls, commands, pickers, problems })
     }
 
     pub fn end(&self) -> Option<&End> {
@@ -131,7 +135,16 @@ impl Node {
         argv: &[String],
         context: &Context,
     ) -> Result<Outcome, End> {
-        let answer = self.ask(suspect, json!({ "command": command.words, "argv": argv, "context": context }));
+        self.unless_it_hangs(self.ask(suspect, json!({ "command": command.words, "argv": argv, "context": context })))
+            .await
+    }
+
+    /// Lets an extension pick records. `suspect` is as for a command. Whoever drops this stops the work on it.
+    pub async fn pick(&self, extension: &Name, suspect: Option<Name>, params: &Value) -> Result<Outcome, End> {
+        self.unless_it_hangs(self.ask_until_dropped(suspect, json!({ "picker": extension, "params": params }))).await
+    }
+
+    async fn unless_it_hangs(&self, answer: impl Future<Output = Result<Outcome, End>>) -> Result<Outcome, End> {
         let hangs = async {
             while self.answers().await {
                 sleep(LOOK_AGAIN).await;
@@ -145,9 +158,13 @@ impl Node {
 
     /// Asks an extension for something that no command of `circus` shows. Whoever drops this stops the work on it.
     pub async fn question(&self, question: &str, params: &Value) -> Result<Outcome, End> {
+        self.ask_until_dropped(None, json!({ "question": question, "params": params })).await
+    }
+
+    async fn ask_until_dropped(&self, extension: Option<Name>, question: Value) -> Result<Outcome, End> {
         let id = self.new_id();
         let mut stop = Stop { process: &self.process, id, is_needed: true };
-        let answer = self.ask_as(id, None, json!({ "question": question, "params": params })).await;
+        let answer = self.ask_as(id, extension, question).await;
         stop.is_needed = false;
         answer
     }
@@ -234,7 +251,7 @@ async fn follow(mut lines: mpsc::UnboundedReceiver<Output>, calls: Arc<Calls>) {
                 }
             }
             Ok(Told::Crashed(problem)) => calls.finish(Some(problem.extension), problem.message),
-            Ok(Told::Loading(_) | Told::Failed(_) | Told::Ready(_)) => {}
+            Ok(Told::Loading(_) | Told::Failed(_) | Told::Ready { .. }) => {}
             Err(message) => return calls.finish(None, message),
         }
     }

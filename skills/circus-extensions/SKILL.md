@@ -19,6 +19,8 @@ To remove a command, delete the folder of its extension.
 
 An extension can also bring an agent that speaks ACP. It needs only a `package.json`: see the part "Bring an agent" of `circus --skill extensions`.
 
+An extension can also pick the records of the memory that an agent gets with a message, such as by topic: see the part "Pick the records of the memory" there.
+
 ## Where the code runs
 
 All extensions run in one Node.js process in the background, not in the terminal of the caller:

@@ -75,7 +75,7 @@ fn built_in() -> Reference {
         let words: Vec<_> = command["words"].as_array().unwrap().iter().map(|word| word.as_str().unwrap()).collect();
         (words.join(" "), command["help"].as_str().unwrap().to_owned())
     };
-    ready.as_array().unwrap().iter().map(command).collect()
+    ready["commands"].as_array().unwrap().iter().map(command).collect()
 }
 
 fn flag_value(help: &str, name: &str) -> Option<bool> {

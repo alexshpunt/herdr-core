@@ -118,6 +118,35 @@ core.on("rest", async ({ agent, session, byUser }) => {
 - The host drops the answer if another message comes first, or if one waits.
 - An older core has no `core.on`, so check it before the call.
 
+## Pick the records of the memory
+
+With each message of your user, an agent gets the records of the memory that help with it. `core.addRecordPicker` lets your extension pick them in place of a decision model. Put this into `{extensions}/topics/core.ts`:
+
+```ts
+export default function (core) {
+  core.addRecordPicker({
+    name: "By topic",
+    description: "The newest records of the catalog that fits the message best",
+    pick({ records }) {
+      const near = records.slice(0, 10).map(({ catalog }) => catalog);
+      const count = (catalog) => near.filter((other) => other === catalog).length;
+      const topic = near.toSorted((a, b) => count(b) - count(a))[0];
+      const found = records.filter(({ catalog }) => catalog === topic);
+      return found.sort((a, b) => b.date.localeCompare(a.date)).map(({ id }) => id);
+    },
+  });
+}
+```
+
+Your user then chooses it in Settings → Memory under **Picked by**, for all projects or for one, and sees under **Try it** what it picks.
+
+- `pick(asked, { signal })` gets `message`, `reply`, the last answer of the agent, and `records`, each with its `id`, `name`, `summary`, `kind`, `date` and `catalog`. These are the 100 records that are nearest to the message by words and by meaning, the nearest first. The core selects them, so a record that the chat cannot read is never there.
+- It returns the IDs of the records that help, the best first. `{ id, score }` with a score from 0 to 1 shows under **Try it** how sure it is. An ID that is not in `records` is a fault. The agent gets at most `most` of them, so do not count them yourself.
+- `strictness` is `sure`, `normal` or `more`, and `wishes` is what your user wrote about what helps. Write `uses: ["strictness", "wishes"]` beside `pick` for those that you read. Your user sees only these settings.
+- It has 20 seconds together with the search, and then `signal` ends. If it fails, the agent gets a few records that nobody checked, and the chat shows the reason.
+- If you send the texts to a service, say so in `description`. Your user sees it before the choice.
+- An extension has one record picker. An older core has no `core.addRecordPicker`, so check it before the call.
+
 ## Data in a chat
 
 An extension can store data in the history of a chat, such as a vote on a message. It works for all agents, and all windows of Circus get it at once:
